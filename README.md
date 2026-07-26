@@ -96,9 +96,8 @@ expects, update the `cd` path at the top of each phase in
 
 ## Setup
 
-Dependencies (no `requirements.txt` yet - install directly):
 ```
-python -m pip install mutagen yt-dlp keyring
+python -m pip install -r requirements.txt
 ```
 `yt-dlp` also needs to be on PATH as a CLI tool, separate from the pip
 package, since the scripts shell out to it.
