@@ -16,6 +16,7 @@
 #     MUSIC_LOG_PATH=D:\Music\discovery_log.csv     overrides just the track log
 #     MUSIC_AGENT_LOG_PATH=D:\Music\agent_usage.csv overrides just the agent usage log
 #     MUSIC_DASHBOARD_PATH=D:\Music\dashboard.html  overrides just the dashboard output
+#     MUSIC_BLACKLIST_PATH=D:\Music\blacklist.csv   overrides just the artist blacklist
 #
 # On Windows, a variable set with `setx` only reaches NEW processes - and
 # some long-lived host/shell processes don't get recreated by what looks
@@ -72,3 +73,4 @@ TRASH_DIR = _env("MUSIC_TRASH_DIR", os.path.join(MUSIC_ROOT, "Trash"))          
 LOG_PATH = _env("MUSIC_LOG_PATH", os.path.join(MUSIC_ROOT, "discovery_log.csv"))              # Track-level add/organize/fetch log.
 AGENT_LOG_PATH = _env("MUSIC_AGENT_LOG_PATH", os.path.join(MUSIC_ROOT, "agent_usage.csv"))    # Per-agent token/cost log.
 DASHBOARD_PATH = _env("MUSIC_DASHBOARD_PATH", os.path.join(MUSIC_ROOT, "dashboard.html"))     # Generated dashboard HTML output.
+BLACKLIST_PATH = _env("MUSIC_BLACKLIST_PATH", os.path.join(MUSIC_ROOT, "blacklist.csv"))      # Artists excluded from future recommendations.

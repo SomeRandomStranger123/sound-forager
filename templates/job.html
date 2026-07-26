@@ -1,0 +1,111 @@
+{#
+  Job status page - shared by every background job kind (fetch, gaps_scan, gaps_fill,
+  recommend_stage_a, recommend_stage_b, playlist_stage_a, playlist_stage_b). The branches
+  below render each kind's own "what to do once it's done" follow-up; everything else just
+  shows the log + a Back link.
+#}
+{% extends "base.html" %}
+{% block title %}{{ job.title }}{% endblock %}
+{% block content %}
+<h1>{{ job.title }}<span class="status-pill status-{{ job.status }}" id="status-pill">{{ job.status }}</span></h1>
+
+<div class="log-lines" id="log">{% for line in job.log %}{{ line }}
+{% endfor %}</div>
+
+{% if job.status == 'running' %}
+<p class="hint">This page updates on its own - no need to refresh.</p>
+{% endif %}
+
+{% if job.status == 'done' and job.kind == 'gaps_scan' %}
+  {% if job.result %}
+  <h2>Incomplete albums</h2>
+  <form method="post" action="{{ url_for('gaps_fill') }}">
+    <input type="hidden" name="scan_job_id" value="{{ job.id }}">
+    {% for item in job.result %}
+    <div class="checkline">
+      <input type="checkbox" name="idx" value="{{ loop.index0 }}" id="alb{{ loop.index0 }}">
+      <label for="alb{{ loop.index0 }}" style="margin:0">{{ item.artist }} / {{ item.album }} - missing {{ item.missing|length }} track(s): {{ item.missing|join(', ') }}</label>
+    </div>
+    {% endfor %}
+    <button type="submit">Fill selected gaps</button>
+  </form>
+  {% else %}
+  <p class="empty">No incomplete albums found.</p>
+  <a class="btn secondary" href="{{ url_for('gaps_page') }}">Back</a>
+  {% endif %}
+{% elif job.status == 'done' and job.kind == 'recommend_stage_a' %}
+  {% if job.result and job.result.tracks %}
+  <h2>Proposed tracks</h2>
+  <form method="post" action="{{ url_for('recommend_approve', job_id=job.id) }}">
+    <table>
+      <thead><tr><th>Track</th><th>Why</th></tr></thead>
+      <tbody>
+      {% for t in job.result.tracks %}
+        <tr><td>{{ t.query }}</td><td>{{ t.reason }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <button type="submit">Approve &amp; fetch these {{ job.result.tracks|length }} track(s)</button>
+    <a class="btn secondary" href="{{ url_for('recommend_page') }}">Discard</a>
+  </form>
+  {% else %}
+  <p class="empty">No candidate tracks came back - see the log above.</p>
+  <a class="btn secondary" href="{{ url_for('recommend_page') }}">Back</a>
+  {% endif %}
+{% elif job.status == 'done' and job.kind == 'playlist_stage_a' %}
+  {% if job.result and job.result.tracks %}
+  <h2>Proposed tracklist</h2>
+  <form method="post" action="{{ url_for('playlist_approve', job_id=job.id) }}">
+    <label for="pl-name">Playlist name</label>
+    <input type="text" id="pl-name" name="name" value="{{ job.playlist_name }}">
+    <table>
+      <thead><tr><th></th><th>Track</th><th>Why</th></tr></thead>
+      <tbody>
+      {% for t in job.result.tracks %}
+        <tr>
+          <td><input type="checkbox" name="idx" value="{{ loop.index0 }}" id="pt{{ loop.index0 }}" checked></td>
+          <td><label for="pt{{ loop.index0 }}" style="margin:0">{{ t.query }}</label></td>
+          <td>{{ t.reason }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <button type="submit">Create playlist from selected</button>
+    <a class="btn secondary" href="{{ url_for('playlist_page') }}">Discard</a>
+  </form>
+  {% else %}
+  <p class="empty">No candidate tracks came back - see the log above.</p>
+  <a class="btn secondary" href="{{ url_for('playlist_page') }}">Back</a>
+  {% endif %}
+{% elif job.status in ('done', 'error') %}
+  <a class="btn secondary" href="{{ job.return_url or url_for('home') }}">Back</a>
+{% endif %}
+
+<script>
+  // Poll /api/job/<id> every 1.5s while the job is still running, so the log fills in live
+  // instead of the page just sitting there. Once it's not running anymore, reload once to
+  // pick up the kind-specific result block (checklist / approval form / etc.) rendered above.
+  const jobId = {{ job.id|tojson }};
+  const logEl = document.getElementById('log');
+  let seen = {{ job.log|length }};  // How many log lines we've already appended to the page.
+  if ({{ (job.status == 'running')|tojson }}) {
+    const timer = setInterval(async () => {
+      const res = await fetch(`/api/job/${jobId}`);
+      const data = await res.json();
+      // Append only the new lines since the last poll.
+      if (data.log.length > seen) {
+        for (let i = seen; i < data.log.length; i++) {
+          logEl.textContent += data.log[i] + "\n";
+        }
+        seen = data.log.length;
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+      // Job finished (done or error) - stop polling and reload for the final result view.
+      if (data.status !== "running") {
+        clearInterval(timer);
+        location.reload();
+      }
+    }, 1500);
+  }
+</script>
+{% endblock %}

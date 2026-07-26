@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Playlist{% endblock %}
+{% block content %}
+<h1>Build a playlist</h1>
+<p class="subtitle">Give a few tracks you like and a subagent picks similar tracks already in your library to build a real Navidrome playlist from - nothing gets fetched, only what you already own gets used. Nothing is created in Navidrome until you approve the proposed tracklist on the next page.</p>
+
+{% if not claude_available %}
+<div class="card" style="border-color:var(--danger)">
+  <strong>The <code>claude</code> CLI isn't on PATH.</strong>
+  <p>Install it once in your own terminal, then reload this page:</p>
+  <pre>npm install -g @anthropic-ai/claude-code
+claude --version</pre>
+</div>
+{% endif %}
+
+<form method="post">
+  <label for="name">Playlist name</label>
+  <input type="text" id="name" name="name" placeholder="e.g. Rainy Day">
+
+  <label for="seed_tracks">Seed tracks (similar to these)</label>
+  <textarea id="seed_tracks" name="seed_tracks" placeholder="Arizona Zervas - Roxanne&#10;Drake - Hotline Bling" required></textarea>
+  <div class="hint">One "Artist - Title" per line - these don't have to be tracks you own, just what you want the playlist to feel like.</div>
+
+  <button type="submit" {% if not claude_available %}disabled{% endif %}>Propose a tracklist</button>
+</form>
+{% endblock %}

@@ -1,9 +1,11 @@
-# Navidrome Most-Played Fetcher
+# Navidrome Integration - Most-Played Fetcher + Scan Trigger
 # SomeRandomStranger123
 # 7/25/2026
 # Prints the user's most-played tracks from Navidrome, most-played first, so a
 # recommendation subagent can lean on real listening history instead of just
-# what's sitting in the library folder structure.
+# what's sitting in the library folder structure. Also (--scan) triggers a
+# Navidrome library scan, so tracks organize_new_music.py just added actually
+# show up in the app without waiting for Navidrome's own scan schedule.
 #
 # Reads NAVIDROME_URL / NAVIDROME_USER from the environment and the password
 # from Windows Credential Manager via `keyring` (service "navidrome", keyed by
@@ -24,10 +26,14 @@
 # instead of requiring an actual new process every time.
 #
 #     python navidrome_top.py --limit 30
+#     python navidrome_top.py --scan               quick scan
+#     python navidrome_top.py --scan --full-scan    force a full rescan
 
 # Import necessary modules
+import hashlib
 import json
 import os
+import secrets
 import sys
 import urllib.error
 import urllib.parse
@@ -41,7 +47,9 @@ from config import _registry_env
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-SERVICE_NAME = "navidrome"  # Service name keyring stores the password under.
+SERVICE_NAME = "navidrome"     # Service name keyring stores the password under.
+SUBSONIC_CLIENT = "music-pipeline"  # `c` param identifying this client to the Subsonic API.
+SUBSONIC_VERSION = "1.16.1"         # `v` param - Subsonic API version this client speaks.
 
 
 # Get a required env var, falling back to the registry (via config._registry_env), or exit with an error.
@@ -87,6 +95,51 @@ def login(base_url, username, password):
     return token
 
 
+# Subsonic API's token auth: token = md5(password + salt), sent alongside a fresh
+# salt on every call instead of the plaintext password - the scheme the Subsonic
+# API spec requires (see http://www.subsonic.org/pages/api.jsp).
+def _subsonic_token(password, salt):
+    return hashlib.md5((password + salt).encode("utf-8")).hexdigest()
+
+
+# Triggers a Navidrome library scan via the Subsonic-compatible API - the native
+# /api/* API used above (login, fetch_top_songs) has no scan endpoint of its own,
+# only the older Subsonic layer does, which is why this needs its own auth scheme
+# instead of reusing the bearer token from login(). Quick scan by default; pass
+# full_scan=True for Navidrome's own extension that forces a full rescan instead.
+# Raises RuntimeError on any failure - never fails silently, since a scan that
+# silently didn't happen would leave newly-organized tracks invisibly missing
+# from Navidrome with no clue why.
+def trigger_scan(base_url, username, password, full_scan=False):
+    salt = secrets.token_hex(6)
+    params = {
+        "u": username,
+        "t": _subsonic_token(password, salt),
+        "s": salt,
+        "v": SUBSONIC_VERSION,
+        "c": SUBSONIC_CLIENT,
+        "f": "json",
+    }
+    if full_scan:
+        params["fullScan"] = "true"
+    url = base_url.rstrip("/") + "/rest/startScan?" + urllib.parse.urlencode(params)
+    try:
+        # Send the scan request and parse the JSON response.
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Navidrome scan request failed: HTTP {e.code} {e.reason}") from e
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"Could not reach Navidrome at {base_url}: {e.reason}") from e
+
+    # Subsonic responses wrap everything in "subsonic-response" - check its status
+    # explicitly rather than assuming HTTP 200 means the scan actually started.
+    payload = (data or {}).get("subsonic-response", {})
+    if payload.get("status") != "ok":
+        error = payload.get("error", {})
+        raise RuntimeError(f"Navidrome scan rejected: {error.get('message', payload)}")
+
+
 # Pulls the `limit` highest-playCount songs from Navidrome's native API
 # (not the generic Subsonic API, which doesn't expose per-song play
 # counts). Raises on any failure - never returns an empty list silently.
@@ -124,11 +177,22 @@ def format_song_line(song):
 
 
 # Log in, fetch the top songs, and print them - or exit loudly on any failure.
-def main(limit):
+# If `scan` is set, trigger a library scan instead and skip the top-songs fetch
+# entirely - the two are separate one-shot actions, never both in one call.
+def main(limit, scan=False, full_scan=False):
     # Read the required credentials before making any network calls.
     base_url = _env("NAVIDROME_URL")
     username = _env("NAVIDROME_USER")
     password = _password(username)
+
+    if scan:
+        try:
+            trigger_scan(base_url, username, password, full_scan=full_scan)
+        except RuntimeError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Navidrome {'full' if full_scan else 'quick'} scan triggered.")
+        return
 
     try:
         # Log in and pull the top songs.
@@ -149,21 +213,27 @@ def main(limit):
         print(format_song_line(song))
 
 
-# Run a handful of quick checks on the pure formatting logic.
+# Run a handful of quick checks on the pure formatting/auth logic.
 def _selftest():
     assert format_song_line({"artist": "Drake", "title": "Hotline Bling", "playCount": 42}) == "Drake - Hotline Bling (42)"
     assert format_song_line({"artist": "", "title": "", "playCount": 0}) == "Unknown - Unknown (0)"
+    # Worked example straight from the Subsonic API spec's own token-auth docs.
+    assert _subsonic_token("sesame", "c19b2d") == "26719a1196d2a940705a59634eb18eab"
     print("All self-tests passed.")
 
 
-# Entry point - parse CLI args and either run the self-test or the real fetch.
+# Entry point - parse CLI args and either run the self-test, a scan trigger, or the real fetch.
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--limit", type=int, default=30)
+    parser.add_argument("--scan", action="store_true",
+                         help="trigger a Navidrome library scan instead of printing top songs")
+    parser.add_argument("--full-scan", action="store_true",
+                         help="with --scan, force a full rescan instead of a quick one")
     args = parser.parse_args()
     if args.selftest:
         _selftest()
     else:
-        main(args.limit)
+        main(args.limit, args.scan, args.full_scan)

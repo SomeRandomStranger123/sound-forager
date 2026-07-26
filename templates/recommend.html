@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Get New Music{% endblock %}
+{% block content %}
+<h1>Get new music</h1>
+<p class="subtitle">Runs the same music-pipeline recommendation logic you'd get by asking Claude Code in chat, from a headless call. Nothing downloads until you approve the list on the next page.</p>
+
+{% if not claude_available %}
+<div class="card" style="border-color:var(--danger)">
+  <strong>The <code>claude</code> CLI isn't on PATH.</strong>
+  <p>Install it once in your own terminal, then reload this page:</p>
+  <pre>npm install -g @anthropic-ai/claude-code
+claude --version</pre>
+  <p class="hint">Recommendations still work today by asking Claude Code directly in chat ("get me some new music") - this page is an alternative, not a replacement.</p>
+</div>
+{% endif %}
+
+<form method="post">
+  <label>Library status</label>
+  <div class="checkline"><input type="radio" name="library_mode" value="existing" id="lm-existing" checked><label for="lm-existing" style="margin:0">Existing library</label></div>
+  <div class="checkline"><input type="radio" name="library_mode" value="new" id="lm-new"><label for="lm-new" style="margin:0">New / empty library</label></div>
+
+  <label for="seed">Seed genres/artists you like (used instead of your library when new)</label>
+  <input type="text" id="seed" name="seed" placeholder="pop punk, hyperpop, Waterparks, 100 gecs">
+
+  <label for="count">Total final count (blank = open-ended, max 200)</label>
+  <input type="number" id="count" name="count" min="1" max="200">
+
+  <label for="grab">Amount of songs to grab (blank = automatic, max 300)</label>
+  <input type="number" id="grab" name="grab" min="1" max="300">
+
+  <label>Recommendation types to include</label>
+  {% for key, label in types %}
+  <div class="checkline">
+    <input type="checkbox" name="types" value="{{ key }}" id="t-{{ key }}" checked>
+    <label for="t-{{ key }}" style="margin:0">{{ label }}</label>
+  </div>
+  {% endfor %}
+
+  <button type="submit" {% if not claude_available %}disabled{% endif %}>Build recommendations</button>
+</form>
+{% endblock %}

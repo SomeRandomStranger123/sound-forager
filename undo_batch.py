@@ -37,25 +37,45 @@ def _remove_if_empty(path):
         path = parent
 
 
-# List every logged batch, most recent first, with a short sample of what it added.
-def list_batches():
+# Group every logged "added" row by batch id, most recent batch first. Pure
+# data - no printing - so both the CLI and the web app can consume it.
+def get_batches():
     # Pull only the "added" rows out of the full log.
     rows = [r for r in music_log.read_rows() if r["stage"] == "organize" and r["status"] == "added"]
     if not rows:
-        print("No batches logged yet.")
-        return
+        return []
 
     # Group the rows by batch id.
     by_batch = defaultdict(list)
     for r in rows:
         by_batch[r["batch_id"]].append(r)
 
-    # Print one summary line per batch, most recent first.
-    for batch_id in sorted(by_batch, key=lambda b: by_batch[b][0]["timestamp"], reverse=True):
-        entries = by_batch[batch_id]
-        sample = ", ".join(f"{e['artist']} - {e['title']}" for e in entries[:3])
-        more = f" (+{len(entries) - 3} more)" if len(entries) > 3 else ""
-        print(f"{batch_id}  |  {entries[0]['timestamp']}  |  {len(entries)} track(s)  |  {sample}{more}")
+    # Build one summary dict per batch, most recent first.
+    return [
+        {"batch_id": batch_id, "entries": by_batch[batch_id]}
+        for batch_id in sorted(by_batch, key=lambda b: by_batch[b][0]["timestamp"], reverse=True)
+    ]
+
+
+# Format a batch's "Artist - Title, ... (+N more)" sample string, shown by both the CLI
+# (list_batches, right below) and the web app's /undo page.
+def format_sample(entries):
+    sample = ", ".join(f"{e['artist']} - {e['title']}" for e in entries[:3])
+    more = len(entries) - 3
+    return sample + (f" (+{more} more)" if more > 0 else "")
+
+
+# List every logged batch, most recent first, with a short sample of what it added.
+def list_batches():
+    batches = get_batches()
+    if not batches:
+        print("No batches logged yet.")
+        return
+
+    # Print one summary line per batch.
+    for b in batches:
+        entries = b["entries"]
+        print(f"{b['batch_id']}  |  {entries[0]['timestamp']}  |  {len(entries)} track(s)  |  {format_sample(entries)}")
 
 
 # Revert every "added" file from a given batch id back to Trash.
@@ -94,10 +114,22 @@ def undo(batch_id):
     print(f"\nReverted {reverted}/{len(rows)} track(s) from batch {batch_id} to {TRASH_DIR}.")
 
 
-# Entry point - dispatch on the CLI argument (help, --list, or a batch id).
+# Run a batch of quick checks on the pure sample-formatting logic.
+def _selftest():
+    # Check the "+N more" cutoff kicks in past 3 entries, and stays quiet at or under it.
+    entries = [{"artist": "A", "title": "1"}, {"artist": "B", "title": "2"},
+               {"artist": "C", "title": "3"}, {"artist": "D", "title": "4"}]
+    assert format_sample(entries) == "A - 1, B - 2, C - 3 (+1 more)"
+    assert format_sample(entries[:2]) == "A - 1, B - 2"
+    print("All self-tests passed.")
+
+
+# Entry point - dispatch on the CLI argument (help, --list, --selftest, or a batch id).
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
         print(HELP_TEXT)
+    elif sys.argv[1] == "--selftest":
+        _selftest()
     elif sys.argv[1] == "--list":
         list_batches()
     else:
