@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Library{% endblock %}
+{% block content %}
+<h1>Library</h1>
+<p class="subtitle">{{ artists|length }} artist(s) owned.</p>
+
+<input type="text" id="filter" placeholder="Filter by artist or album..." autofocus>
+
+<table style="margin-top:16px">
+  <thead><tr><th>Artist</th><th>Albums</th><th></th></tr></thead>
+  <tbody id="rows">
+    {% for a in artists %}
+    <tr data-search="{{ (a.artist ~ ' ' ~ a.albums|join(' '))|lower }}">
+      <td>{{ a.artist }}</td>
+      <td>
+        {% if a.albums %}
+          {% for album in a.albums %}
+            <a href="{{ url_for('remove_confirm', artist=a.artist, album=album) }}">{{ album }}</a>{{ ', ' if not loop.last }}
+          {% endfor %}
+        {% else %}
+          (singles only)
+        {% endif %}
+      </td>
+      <td><a class="btn secondary" href="{{ url_for('remove_confirm', artist=a.artist) }}">Remove artist</a></td>
+    </tr>
+    {% else %}
+    <tr><td colspan="3" class="empty">No artists in the library yet.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<script>
+  // Client-side artist/album filter - no round-trip to the server needed for this.
+  const filterBox = document.getElementById('filter');
+  const rows = document.querySelectorAll('#rows tr[data-search]');
+  // Hide any row whose precomputed "artist + albums" search string doesn't match the typed text.
+  filterBox.addEventListener('input', () => {
+    const q = filterBox.value.trim().toLowerCase();
+    rows.forEach(r => { r.style.display = r.dataset.search.includes(q) ? '' : 'none'; });
+  });
+</script>
+{% endblock %}

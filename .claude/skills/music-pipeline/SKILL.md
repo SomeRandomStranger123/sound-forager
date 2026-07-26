@@ -19,10 +19,11 @@ to make - skip straight to Phase 3 with the tracks they named.
 
 ## Setup check (once per session, before Phase 1)
 
-`navidrome_top.py` and the `--no-organize`/`--batch` flags on
-`fetch_recommendations.py` should already exist. If either is missing, stop
-and tell the user before improvising a replacement - don't silently fall
-back to a different data source or skip the concurrency-safety flag.
+`navidrome_top.py` (including its `--scan` flag), the `--no-organize`/
+`--batch` flags on `fetch_recommendations.py`, and `log_suggestions.py`
+should already exist. If any is missing, stop and tell the user before
+improvising a replacement - don't silently fall back to a different data
+source or skip the concurrency-safety flag.
 
 ## Phase 0 - Deterministic context (no subagents)
 
@@ -41,6 +42,22 @@ If `library_summary.py` prints nothing (no artist folders under
 treat it as a signal this is a new/empty library - Phase 0.5 uses that
 signal to pre-select "new" on the library-status question instead of
 defaulting to "existing."
+
+Also pull what's been suggested in recent runs, so Phase 1 doesn't
+recommend the same tracks again just because they weren't fetched last time
+(cut in Phase 2, declined by you, or the whole run was cancelled):
+```
+python -c "import music_log; print('\n'.join(music_log.read_recent_suggestions()))"
+```
+Empty output just means no recent history - nothing to pass into Phase 1.
+
+Also pull the artist blacklist (artists removed via `remove_music.py` who the
+user explicitly said not to recommend again - a hard exclusion, unlike the
+advisory recent-suggestions list above):
+```
+python -c "import music_log; print('\n'.join(music_log.read_blacklisted_artists()))"
+```
+Empty output just means nothing's blacklisted - nothing to pass into Phase 1.
 
 Mint the batch id that every later stage will log and fetch under:
 ```
@@ -149,6 +166,23 @@ output when Phase 0.5's library mode is `existing` (today's behavior,
 unchanged), or Phase 0.5's `seed_taste` text when library mode is `new`. Pass
 whichever one applies into each agent's prompt in place of the other.
 
+If Phase 0's `read_recent_suggestions()` call returned anything, embed that
+list in every Phase 1 agent's prompt too, alongside the taste context, with
+an instruction like: "the following tracks were already suggested in a
+recent run - don't recommend them again unless you have a genuinely strong
+reason to." This is advisory, not a hard exclusion like the owned-library
+dedup above - a track can resurface if an agent has good reason (e.g. it's
+central enough to the taste context that avoiding it entirely would be
+worse than a repeat).
+
+If Phase 0's `read_blacklisted_artists()` call returned anything, embed that
+list in every Phase 1 agent's prompt too, as a **hard exclusion** - unlike the
+recent-suggestions list above, there's no "unless you have a strong reason to"
+here. Tell every agent explicitly: "never suggest a track by any of these
+artists, under any circumstances - the user has removed their music and asked
+not to see it recommended again." These artists came from `remove_music.py`,
+where removing an artist optionally blacklists them going forward.
+
 The 7 types, each keeping its original angle:
 
 1. **Owned-taste agent** (model: **haiku**) - given the taste context
@@ -226,6 +260,9 @@ plus the owned-library summary embedded in its prompt. Ask it to:
   match against the owned-library summary). In a `new`-library-mode run
   there's no owned-library summary to check against, so this is naturally a
   no-op - nothing gets dropped here.
+- Drop anything by a blacklisted artist (case-insensitive), if Phase 0 found
+  any - a backstop in case a Phase 1 agent missed its hard-exclusion
+  instruction, not the primary enforcement of it.
 - Merge duplicates across the lists (the same track suggested by multiple
   agents is a positive signal, not noise - keep one copy, note it was
   cross-recommended).
@@ -250,6 +287,15 @@ plus the owned-library summary embedded in its prompt. Ask it to:
 Log this agent's usage the same way as Phase 1:
 ```
 python -c "import music_log; music_log.log_agent_usage('<batch_id>', 'phase2_merge', 'merge-rank', 'sonnet', <tokens>, <duration_ms>)"
+```
+
+Log the merged list itself too, right after Phase 2 returns and before the
+user confirms - this is what feeds `read_recent_suggestions()` in a future
+run's Phase 0, so it has to capture what was actually shown to the user,
+regardless of whether they go on to approve it, decline it, or cancel the
+whole run:
+```
+cd C:\code\Music && python log_suggestions.py <batch_id> "Artist - Title" "Artist2 - Title2" ...
 ```
 
 ## Confirm before fetching
@@ -281,6 +327,16 @@ time is exactly the race `--no-organize` exists to avoid):
 cd C:\code\Music && python organize_new_music.py --batch <batch_id>
 ```
 
+Then trigger a Navidrome scan, so the newly-organized tracks actually show
+up in the app instead of waiting for Navidrome's own scan schedule:
+```
+cd C:\code\Music && python navidrome_top.py --scan
+```
+Best-effort, same as the Phase 0 `navidrome_top.py` call - if it exits
+non-zero (Navidrome not configured, unreachable), mention it in the summary
+but don't treat it as a run failure; the files are already organized either
+way.
+
 Have each block agent report back in under 100 words: what was added, what
 failed, and explicitly flag anything that looks like a wrong-artist or
 wrong-song mismatch (fetch_recommendations.py already rejects most bad
@@ -308,3 +364,10 @@ asks to see it.
 python undo_batch.py --list          # find the batch
 python undo_batch.py <batch_id>      # revert it to Trash - nothing is hard-deleted
 ```
+
+## Maintenance
+
+`python cleanup_trash.py` permanently deletes anything in the Trash folder
+older than 30 days (dry run by default, `--yes` to actually delete) - Trash
+is a safety net for undo/dedup, not permanent storage. Not part of the
+regular pipeline run; mention it exists, only run it if the user asks.

@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+<p class="subtitle">Every path comes from <code>config.py</code> (env-var overridable).</p>
+
+<div class="table-scroll">
+<table>
+  <thead><tr><th>Setting</th><th>Value</th></tr></thead>
+  <tbody>
+    <tr><td>MUSIC_ROOT</td><td>{{ paths.MUSIC_ROOT }}</td></tr>
+    <tr><td>Library</td><td>{{ paths.LIBRARY_DIR }}</td></tr>
+    <tr><td>Incoming</td><td>{{ paths.INCOMING_DIR }}</td></tr>
+    <tr><td>Trash</td><td>{{ paths.TRASH_DIR }}</td></tr>
+    <tr><td>Track log</td><td>{{ paths.LOG_PATH }}</td></tr>
+    <tr><td>Agent usage log</td><td>{{ paths.AGENT_LOG_PATH }}</td></tr>
+    <tr><td>Dashboard file</td><td>{{ paths.DASHBOARD_PATH }}</td></tr>
+    <tr><td>Navidrome</td><td>{{ "Configured" if navidrome_configured else "Not configured" }}</td></tr>
+    <tr><td>claude CLI</td><td>{{ "Found on PATH" if claude_available else "Not found on PATH" }}</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2>Change music root</h2>
+<div class="card">
+  <form method="post" action="{{ url_for('settings_change_root') }}">
+    <label for="music_root">New music root folder</label>
+    <input type="text" id="music_root" name="music_root" placeholder="D:\Music">
+    <div class="hint">Sets MUSIC_ROOT as a persistent Windows user environment variable
+      (same as <code>set_music_root.py</code>). This running web app won't pick it up until
+      you restart it - open a new terminal and re-run <code>python webapp.py</code> afterward.</div>
+    <button type="submit">Save</button>
+  </form>
+</div>
+
+<h2>Navidrome</h2>
+<div class="card">
+  <p>Credential setup stays CLI-only on purpose - the password should never pass through
+  a browser form or a chat transcript. Run this in your own terminal once:</p>
+  <pre>python set_navidrome_credentials.py</pre>
+</div>
+{% endblock %}

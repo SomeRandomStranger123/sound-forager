@@ -13,10 +13,11 @@
 # Import necessary modules
 import csv
 import os
+import tempfile
 import threading
 from datetime import datetime
 
-from config import LOG_PATH, AGENT_LOG_PATH
+from config import LOG_PATH, AGENT_LOG_PATH, BLACKLIST_PATH
 
 # Set global variables - track log
 # LOG_PATH and AGENT_LOG_PATH come from config.py (env-var overridable).
@@ -24,6 +25,12 @@ FIELDS = ["timestamp", "batch_id", "stage", "status", "query", "artist", "title"
 
 # Set global variables - agent usage log
 AGENT_FIELDS = ["timestamp", "batch_id", "phase", "agent_role", "model", "tokens", "duration_ms", "estimated_cost_usd"]  # Column order for the agent usage log.
+
+# Set global variables - artist blacklist
+# BLACKLIST_PATH comes from config.py (env-var overridable). Append-only, like the
+# track log - blacklisting the same artist twice just adds a second row, harmless
+# since read_blacklisted_artists() dedupes on read.
+BLACKLIST_FIELDS = ["timestamp", "artist"]  # Column order for the blacklist file.
 
 # Anthropic API list pricing, $ per million tokens, checked 2026-07-25 against
 # https://platform.claude.com/docs/en/about-claude/pricing - update if it drifts.
@@ -79,6 +86,87 @@ def read_rows():
         return []
     with open(LOG_PATH, newline="", encoding="utf-8") as f:
         return list(csv.DictReader(f))
+
+
+# Append one row per shortlisted track to the track log, tagged stage="recommend" /
+# status="suggested" - lets a later run check what's already been recommended lately
+# (see read_recent_suggestions) even for tracks that were cut in Phase 2, declined by
+# the user, or never fetched, not just ones that made it all the way into the library.
+def log_suggested(batch_id, tracks):
+    for artist, title in tracks:
+        log_event(batch_id, "recommend", "suggested", artist=artist, title=title)
+
+
+# Pure windowing/dedup logic behind read_recent_suggestions, split out so it can be
+# unit-tested against fake rows in _selftest without touching the real track log file.
+def _recent_suggestions_from_rows(rows, limit_batches, max_tracks):
+    rows = [r for r in rows if r["stage"] == "recommend" and r["status"] == "suggested"]
+    if not rows:
+        return []
+
+    # Work out which batch ids count as "recent" - the last N distinct ids seen, in
+    # the order they first appear (an append-only log, so that's chronological order).
+    batch_order = []
+    seen_batches = set()
+    for r in rows:
+        if r["batch_id"] not in seen_batches:
+            seen_batches.add(r["batch_id"])
+            batch_order.append(r["batch_id"])
+    recent_batches = set(batch_order[-limit_batches:])
+
+    # Walk the rows newest-first, keeping the first (i.e. most recent) occurrence of
+    # each artist/title pair and skipping anything outside the recent-batches window.
+    seen_pairs = set()
+    result = []
+    for r in reversed(rows):
+        if r["batch_id"] not in recent_batches:
+            continue
+        key = (r["artist"].strip().lower(), r["title"].strip().lower())
+        if key in seen_pairs:
+            continue
+        seen_pairs.add(key)
+        result.append(f"{r['artist']} - {r['title']}")
+        if len(result) >= max_tracks:
+            break
+    return result
+
+
+# Artist/title pairs suggested in the most recent `limit_batches` batches - the cutoff
+# is by batch, not row count, so one big batch can't crowd out how far back "recent"
+# reaches. Returns "Artist - Title" strings ready to embed directly into a Phase 1
+# prompt, most-recently-suggested first, deduped case-insensitively, capped at
+# `max_tracks` lines total so a long history doesn't blow up the prompt.
+def read_recent_suggestions(limit_batches=5, max_tracks=150):
+    return _recent_suggestions_from_rows(read_rows(), limit_batches, max_tracks)
+
+
+# Append one row blacklisting an artist - a hard "never recommend this again",
+# unlike the advisory read_recent_suggestions() above. Safe to call more than
+# once for the same artist; read_blacklisted_artists() dedupes on read.
+def add_blacklisted_artist(artist):
+    with _lock:
+        # Check whether the file exists yet, so we know if a header row is needed.
+        is_new = not os.path.exists(BLACKLIST_PATH)
+        with open(BLACKLIST_PATH, "a", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=BLACKLIST_FIELDS)
+            # Write the header row only on first creation.
+            if is_new:
+                writer.writeheader()
+            # Write the actual blacklist row.
+            writer.writerow({
+                "timestamp": datetime.now().isoformat(timespec="seconds"),
+                "artist": artist.strip(),
+            })
+
+
+# Every distinct blacklisted artist name, lowercased, or an empty set if
+# nothing's been blacklisted yet. Lowercased to match the case-insensitive
+# comparison fill_gaps.py's EXCLUDE_ARTISTS already uses.
+def read_blacklisted_artists():
+    if not os.path.exists(BLACKLIST_PATH):
+        return set()
+    with open(BLACKLIST_PATH, newline="", encoding="utf-8") as f:
+        return {row["artist"].strip().lower() for row in csv.DictReader(f) if row["artist"].strip()}
 
 
 # Look up the blended $/MTok rate for a model, mixing input/output list price by
@@ -147,6 +235,41 @@ def _selftest():
     # Check the cost estimate for a round number of tokens.
     cost = estimate_cost("haiku", 1_000_000)
     assert abs(cost - (0.85 * 1.00 + 0.15 * 5.00)) < 1e-9
+
+    # Check the recent-suggestions windowing/dedup logic against a fake log, three
+    # batches deep: b1 (oldest) suggests a track b3 (newest) re-suggests, and b2 is
+    # a batch that should fall outside a 2-batch-deep window.
+    fake_rows = [
+        {"batch_id": "b1", "stage": "recommend", "status": "suggested", "artist": "Drake", "title": "Hotline Bling"},
+        {"batch_id": "b2", "stage": "recommend", "status": "suggested", "artist": "Kesha", "title": "Tik Tok"},
+        {"batch_id": "b3", "stage": "recommend", "status": "suggested", "artist": "drake", "title": "hotline bling"},
+        {"batch_id": "b3", "stage": "recommend", "status": "suggested", "artist": "Waterparks", "title": "Rockstarted"},
+        {"batch_id": "b3", "stage": "fetch", "status": "fetched", "artist": "Waterparks", "title": "Rockstarted"},
+    ]
+    # Only the last 2 batches (b2, b3) count as "recent" - b1 falls outside the window.
+    recent = _recent_suggestions_from_rows(fake_rows, limit_batches=2, max_tracks=150)
+    assert "Kesha - Tik Tok" in recent
+    assert "Waterparks - Rockstarted" in recent
+    assert "Drake - Hotline Bling" not in recent  # b1's capitalized copy is outside the window
+    assert "drake - hotline bling" in recent      # b3's copy is in-window and survives
+    # A non-"recommend"/"suggested" row (the fetch row above) must never leak in.
+    assert sum(1 for r in recent if "rockstarted" in r.lower()) == 1
+    # max_tracks actually caps the returned list length.
+    assert len(_recent_suggestions_from_rows(fake_rows, limit_batches=5, max_tracks=1)) == 1
+
+    # Blacklist round-trip: dedupes case-insensitively across repeated adds, against a
+    # scratch file so this never touches the real BLACKLIST_PATH.
+    global BLACKLIST_PATH
+    real_path = BLACKLIST_PATH
+    with tempfile.TemporaryDirectory() as tmp:
+        BLACKLIST_PATH = os.path.join(tmp, "blacklist.csv")
+        assert read_blacklisted_artists() == set()
+        add_blacklisted_artist("Blue October")
+        add_blacklisted_artist("blue october")  # same artist, different casing - still one entry
+        add_blacklisted_artist("Some Other Artist")
+        assert read_blacklisted_artists() == {"blue october", "some other artist"}
+    BLACKLIST_PATH = real_path
+
     print("All self-tests passed.")
 
 

@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Home{% endblock %}
+{% block content %}
+<h1>Music Pipeline</h1>
+<p class="subtitle">Point-and-click front end for the library at <code>{{ library_dir }}</code>.</p>
+
+<div class="stat-row">
+  <div class="stat-tile"><div class="stat-label">Batches</div><div class="stat-value">{{ stats.batches }}</div></div>
+  <div class="stat-tile"><div class="stat-label">Tracks added</div><div class="stat-value">{{ stats.added }}</div>
+    <div class="stat-sub">{{ stats.duplicate }} duplicate, {{ stats.failed }} failed</div></div>
+  <div class="stat-tile"><div class="stat-label">Total tokens</div><div class="stat-value">{{ stats.tokens }}</div></div>
+  <div class="stat-tile"><div class="stat-label">Est. cost</div><div class="stat-value">{{ stats.cost }}</div>
+    <div class="stat-sub">API list pricing, not an actual bill</div></div>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">Get new music</h2>
+  <p>Personalized recommendations run through Claude's actual judgment - owned
+  taste, real play history, and a handful of discovery angles - not a fixed
+  script. Two ways to run it:</p>
+  <ul>
+    <li><a href="{{ url_for('recommend_page') }}">Use this app's Get New Music page</a>
+      - runs the same pipeline through a headless Claude Code call, right from the browser.</li>
+    <li>Or just ask in a Claude Code chat: <em>"get me some new music"</em> -
+      still works exactly as before, this app doesn't change that.</li>
+  </ul>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">Everything else</h2>
+  <p><a href="{{ url_for('fetch_page') }}">Fetch specific tracks</a> you already know you want,
+  <a href="{{ url_for('gaps_page') }}">find and fill gaps</a> in albums you own,
+  <a href="{{ url_for('undo_page') }}">undo</a> a batch you didn't mean to add,
+  check the <a href="{{ url_for('dashboard_page') }}">dashboard</a>, or
+  browse your <a href="{{ url_for('library_page') }}">library</a>.</p>
+</div>
+{% endblock %}

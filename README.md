@@ -12,6 +12,38 @@ your own copy of, and to get recommendations grounded in several distinct
 discovery angles (owned taste, real play history, adjacent genres, deep cuts,
 different eras) instead of one algorithm's favorites.
 
+### Streaming pays fractions of a cent - direct support pays real money
+
+Spotify pays out roughly **$0.003-$0.005 per stream** (about $0.004 on
+average), pooled and split pro-rata across every stream on the platform that
+month - so a single play is worth essentially nothing to the artist, and it
+takes real volume to add up to anything:
+
+| Support method | Rough artist take | Streams it would take to match it |
+|---|---|---|
+| One Spotify stream | ~$0.004 | - |
+| $10 direct album purchase (e.g. Bandcamp, ~85% artist cut) | ~$8.50 | ~2,500 streams |
+| One $30 tour t-shirt (~$15-20 profit after cost/venue cut) | ~$15-20 | ~5,000 streams |
+| $10/month direct support (Patreon, etc.) | $120/year | tens of thousands of streams/year |
+
+None of this is an argument against streaming outright - it's still a real
+discovery channel, which is most of what this project's recommendation
+pipeline leans on it for. But if an artist you found through it is actually
+worth supporting, a direct purchase - a record, a shirt, a Bandcamp download,
+a membership - is worth vastly more to them per dollar you spend than the
+same amount of listening ever will be. Building a real local library, the way
+this project does, is a step toward owning music you paid for directly
+instead of renting access to it a fraction of a cent at a time.
+
+*Figures above are rough, sourced estimates for the current Spotify pro-rata
+model and typical indie-artist merch margins as of 2026 - actual payouts vary
+by country, subscription tier, and platform. Sources:
+[TuneCore](https://www.tunecore.com/guides/how-much-does-spotify-pay),
+[Chartlex - Spotify payouts](https://www.chartlex.com/blog/money/how-much-does-spotify-pay-per-stream-2026),
+[factually.co - Bandcamp vs. streaming](https://factually.co/fact-checks/music/bandcamp-sales-merch-vs-streaming-income-indie-artists-album-cycle-55a010),
+[121212concert.org - merch economics](https://www.121212concert.org/the-economics-of-merch-why-a-t-shirt-can-out-earn-a-ticket/),
+[Chartlex - musician revenue streams](https://www.chartlex.com/blog/money/how-musicians-make-money-2026).*
+
 ## Audio quality
 
 `fetch_recommendations.py` pulls audio via `yt-dlp` and re-encodes it to mp3
@@ -74,6 +106,7 @@ to point it at your own layout:
 | `MUSIC_LOG_PATH` | Just the track log CSV. |
 | `MUSIC_AGENT_LOG_PATH` | Just the agent usage log CSV. |
 | `MUSIC_DASHBOARD_PATH` | Just the generated dashboard HTML file. |
+| `MUSIC_BLACKLIST_PATH` | Just the artist blacklist CSV. |
 
 For the common case - pointing the whole layout at one folder - run
 `set_music_root.py` instead of setting `MUSIC_ROOT` by hand:
@@ -96,11 +129,13 @@ expects, update the `cd` path at the top of each phase in
 
 ## Setup
 
+Dependencies (no `requirements.txt` yet - install directly):
 ```
-python -m pip install -r requirements.txt
+python -m pip install mutagen yt-dlp keyring flask
 ```
 `yt-dlp` also needs to be on PATH as a CLI tool, separate from the pip
-package, since the scripts shell out to it.
+package, since the scripts shell out to it. `flask` is only needed for the
+[web app](#web-app) below - skip it if you're staying CLI-only.
 
 One-time Navidrome credential setup, run in your own terminal (not through
 Claude Code - it prompts interactively, and the password should never pass
@@ -121,16 +156,22 @@ recommendation source.
 | `config.py` | Central, env-var-overridable source of every folder/file path the other scripts use. Not run directly. |
 | `set_music_root.py` | One-time (or whenever-you-move-drives) setup: sets `MUSIC_ROOT` as a persistent Windows user environment variable, so you don't have to run `[Environment]::SetEnvironmentVariable` by hand. |
 | `library_summary.py` | Prints `Artist: album1, album2, ...` for every artist. Cheap, deterministic, read-only. |
-| `navidrome_top.py` | Prints the most-played tracks from Navidrome by real play count. Needs `NAVIDROME_URL`/`NAVIDROME_USER` env vars and a password in Windows Credential Manager - run `set_navidrome_credentials.py` once to set all three. |
+| `navidrome_top.py` | Prints the most-played tracks from Navidrome by real play count, or (`--scan`, `--full-scan`) triggers a Navidrome library scan. Needs `NAVIDROME_URL`/`NAVIDROME_USER` env vars and a password in Windows Credential Manager - run `set_navidrome_credentials.py` once to set all three. |
 | `set_navidrome_credentials.py` | One-time interactive setup: prompts for URL/username/password, stores the password in Windows Credential Manager via `keyring` and the URL/username as persistent env vars. Run this yourself in your own terminal, not through Claude Code. |
 | `confirm_run_params.py` | GUI dialog (tkinter) for Phase 0.5 of the Claude Code skill - confirms library status, total final count, amount to grab, and which recommendation types to include before Phase 1 spawns. Prints one line of JSON and exits 0 (confirmed) or 1 (cancelled). Not useful outside the pipeline. |
-| `fetch_recommendations.py` | Given `"Artist - Title"` queries, downloads audio via yt-dlp, tags it (iTunes Search API for canonical metadata + cover art), stages it in Incoming, then organizes it into the library. |
+| `fetch_recommendations.py` | Given `"Artist - Title"` queries, downloads audio via yt-dlp, tags it (iTunes Search API for canonical metadata + cover art + genre), stages it in Incoming, then organizes it into the library. |
 | `organize_new_music.py` | Moves everything in Incoming into the library, deduping and matching existing artist/album folder casing. Safe to re-run. |
 | `find_incomplete_albums.py` | Read-only. Compares each album folder against its official tracklist to find missing tracks. |
 | `fill_gaps.py` | Runs `find_incomplete_albums.py`, then fetches whatever's missing, one album at a time. |
 | `undo_batch.py` | Lists logged batches and reverts one to Trash (nothing is hard-deleted). |
 | `dashboard.py` | Regenerates the dashboard HTML file from the logs - batches, tracks added/duplicate/failed, and per-agent token/cost usage. |
+| `log_suggestions.py` | Logs a batch's shortlisted `"Artist - Title"` tracks so a future pipeline run can avoid re-suggesting them (see `music_log.read_recent_suggestions`). Used by the Claude Code skill's Phase 2, not usually run by hand. |
+| `cleanup_trash.py` | Permanently deletes anything in the Trash folder older than a cutoff (default 30 days). Dry run by default - pass `--yes` to actually delete. |
 | `music_log.py` | Shared CSV logger used by the scripts above - not run directly. |
+| `remove_music.py` | Removes an artist (or one of their albums) - moves every matching file to Trash, same as `undo_batch.py`. Shows the artist's debut year (via `artist_info.py`) before you confirm, and optionally blacklists the artist so `music-pipeline` never recommends them again. |
+| `artist_info.py` | Looks up an artist's debut/formed year via MusicBrainz (no key needed). Used by `remove_music.py`; not run directly otherwise. |
+| `navidrome_playlist.py` | Creates a Navidrome playlist from a list of `"Artist - Title"` tracks already in the library, resolving each to a song id via the Subsonic API. Used by the `music-playlist` Claude Code skill; needs the same Navidrome credentials as `navidrome_top.py`. |
+| `webapp.py` | Local Flask front end over the scripts above - point-and-click fetch/gaps/undo/dashboard/settings/remove, plus a browser-based trigger for the recommendation pipeline. See [Web app](#web-app) below. |
 
 Every script that touches files takes `--selftest` to run its pure-logic
 checks:
@@ -138,6 +179,11 @@ checks:
 python fetch_recommendations.py --selftest
 python organize_new_music.py --selftest
 python navidrome_top.py --selftest
+python undo_batch.py --selftest
+python webapp.py --selftest
+python remove_music.py --selftest
+python artist_info.py --selftest
+python navidrome_playlist.py --selftest
 ```
 
 ## Common commands
@@ -160,6 +206,13 @@ python fill_gaps.py --artist "Kesha"
 python undo_batch.py --list
 python undo_batch.py <batch_id>
 
+# Remove an artist (or one album) - moves files to Trash, shows debut year, asks about blacklisting
+python remove_music.py "Some Artist"
+python remove_music.py "Some Artist" --album "Some Album"
+
+# Build a Navidrome playlist from tracks already in the library
+python navidrome_playlist.py "My Playlist" "Artist - Title" "Artist2 - Title2"
+
 # Regenerate the dashboard after a run
 python dashboard.py
 ```
@@ -170,21 +223,36 @@ python dashboard.py
 pipeline from a chat request ("get me some new music," "run the music
 pipeline," etc.). It fans out across several Claude Code subagents:
 
-1. **Phase 0** - deterministic context: `library_summary.py` and
-   `navidrome_top.py`, run directly, not by a subagent.
+1. **Phase 0** - deterministic context: `library_summary.py`,
+   `navidrome_top.py`, and recent-suggestion history
+   (`music_log.read_recent_suggestions()`), run directly, not by a subagent.
 2. **Phase 1** - up to 7 parallel Haiku subagents propose candidates from
    different angles (owned taste, Navidrome most-played, five wildcard
-   discovery angles).
+   discovery angles), steered away from anything suggested in a recent run.
 3. **Phase 2** - one Sonnet subagent merges, dedupes, and ranks the
-   candidates down to a final list.
+   candidates down to a final list, which gets logged (`log_suggestions.py`)
+   so future runs know it was already suggested.
 4. You confirm the list before anything downloads.
 5. **Phase 3** - the approved list is split into blocks of 5 and fetched by
    parallel Haiku subagents (`--no-organize`, shared `--batch` id), then
-   `organize_new_music.py` runs once at the end.
+   `organize_new_music.py` runs once at the end, followed by a Navidrome
+   library scan (`navidrome_top.py --scan`) so the new tracks show up in the
+   app right away.
 
 Requires Navidrome credentials to be set up (see `set_navidrome_credentials.py`
-above) for the most-played agent; the pipeline still runs without them, just
-skipping that one source.
+above) for the most-played agent and the post-fetch scan trigger; the
+pipeline still runs without them, just skipping those two.
+
+Phase 1's owned-taste, most-played, and wildcard agents are also told never
+to suggest an artist blacklisted via `remove_music.py` - a hard exclusion,
+unlike the merely-advisory recent-suggestions steer above.
+
+`.claude\skills\music-playlist\SKILL.md` is a separate, smaller skill: give it
+a few seed `"Artist - Title"` tracks in chat ("make me a playlist similar to
+X, Y, Z") and one subagent picks stylistically-similar tracks **from what you
+already own**, you confirm the list, then `navidrome_playlist.py` builds the
+actual Navidrome playlist. It never fetches new music - that's still
+`music-pipeline`'s job.
 
 Every subagent's token usage and duration get logged to `agent_usage.csv`
 with an estimated dollar cost (current Anthropic API list pricing, blended
@@ -194,12 +262,77 @@ that estimate is "what this would cost at API rates," not an actual bill.
 Run `python dashboard.py` anytime to regenerate the dashboard with
 batch/track/cost/token totals.
 
+## Web app
+
+`python webapp.py` (default `http://127.0.0.1:5000`, `--port` to change it)
+runs a local Flask front end over everything above, for anyone who'd rather
+click than remember script names/flags:
+
+- **Library** - browse/search what you own, and remove an artist or one of
+  their albums (with a confirmation showing the artist's debut year and what
+  will move to Trash, plus an optional "stop recommending this artist"
+  checkbox) via `remove_music.py`.
+- **Fetch tracks** - the same `"Artist - Title"` flow as
+  `fetch_recommendations.py`, with a live status page instead of a terminal.
+- **Find gaps** - runs `find_incomplete_albums.py`, then lets you pick which
+  incomplete albums to fill.
+- **Undo** - the same list/revert as `undo_batch.py`, with a click instead
+  of a batch id.
+- **Dashboard** - the same page `dashboard.py` generates, rendered live.
+- **Settings** - every `config.py` path, Navidrome/`claude`-CLI status, and
+  a form for `set_music_root.py`. Navidrome credentials stay CLI-only on
+  purpose (`set_navidrome_credentials.py`) - the password should never pass
+  through a browser form.
+- **Get New Music** - runs the actual recommendation pipeline
+  (`.claude\skills\music-pipeline\SKILL.md`, unmodified) through a headless
+  `claude` CLI call instead of a chat session, bridging the same
+  confirm-before-fetching gate through the browser: one headless call builds
+  and ranks a candidate list and stops, you approve it on the page, and a
+  second headless call fetches/tags/organizes only what you approved -
+  nothing downloads without that click. Requires the standalone CLI:
+  ```
+  npm install -g @anthropic-ai/claude-code
+  claude --version
+  ```
+  Asking Claude Code directly in chat ("get me some new music") still works
+  exactly as before - this page is an alternative, not a replacement. The job
+  status page shows real progress as it happens (which tool is running, a
+  one-line summary after each turn) instead of sitting blank until the whole
+  multi-subagent run finishes - a Phase 1 fan-out can genuinely take a few
+  minutes, so this is what tells you it's actually working, not stuck.
+- **Playlist** - the same bridge pattern as Get New Music, but for the
+  `music-playlist` skill: give a few seed `"Artist - Title"` tracks and a
+  name, one headless `claude` call proposes a similarity-based tracklist from
+  your owned library, you check/uncheck tracks and confirm, then
+  `navidrome_playlist.py` creates the actual Navidrome playlist - no second
+  headless call needed for that last step, it's purely mechanical. Same
+  `claude` CLI requirement as Get New Music.
+
+Binds to `127.0.0.1` only - it shells out to `yt-dlp`/`claude` and manages a
+local file library, so don't expose it to your LAN.
+
+**Windows troubleshooting:** if Get New Music or Playlist fail with "claude
+CLI not found on PATH" even though `claude --version` works fine in your own
+terminal, it's a known Windows quirk, not a real missing-install problem -
+`claude` installs as an npm `.cmd` shim, and Windows' own handling of
+`.cmd`/`.bat` files breaks if any folder in the path (most commonly your
+Windows username) contains an `&`. `webapp.py` already works around this by
+resolving straight to the real `claude.exe` the shim wraps instead of
+launching the shim itself, so this shouldn't come up - but if it ever does
+again after a `claude-code` update changes where that inner `.exe` lives,
+`_resolve_claude_exe()` in `webapp.py` is where to fix it.
+
 ## Safety
 
 Nothing is ever hard-deleted. Removed or reverted files land in the
-configured Trash folder. Every add/organize/fetch/undo action is logged in
+configured Trash folder - that includes `remove_music.py`, the same as
+`undo_batch.py`. Every add/organize/fetch/undo/remove action is logged in
 the track log CSV with a batch id, so `undo_batch.py --list` can always find
 and revert a specific run.
+
+Trash itself isn't meant to be permanent storage, though - run
+`python cleanup_trash.py` occasionally (dry run by default, `--yes` to
+actually delete) to purge anything sitting in it past a cutoff.
 
 ## Not included
 

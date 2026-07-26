@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Fetch Tracks{% endblock %}
+{% block content %}
+<h1>Fetch specific tracks</h1>
+<p class="subtitle">For when you already know exactly what you want - one "Artist - Title" per line.</p>
+
+<form method="post">
+  <label for="queries">Tracks</label>
+  <textarea id="queries" name="queries" placeholder="Arizona Zervas - Roxanne&#10;Drake - Hotline Bling" required></textarea>
+  <div class="hint">Each downloaded track is tagged with canonical metadata and cover art, then organized into the library.</div>
+
+  <label for="album">Force onto one album (optional)</label>
+  <input type="text" id="album" name="album" placeholder="e.g. Some Album">
+  <div class="hint">Use this when every track above belongs to the same album, so none of them land in Singles.</div>
+
+  <button type="submit">Fetch tracks</button>
+</form>
+{% endblock %}

@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Remove{% endblock %}
+{% block content %}
+<h1>Remove {{ target }}</h1>
+<p class="subtitle">{{ era }}</p>
+
+{% if matches %}
+<div class="card">
+  <p>{{ matches|length }} file(s) will move to Trash - nothing is ever deleted outright, this can be undone the same way as any other batch.</p>
+  <div class="table-scroll">
+    <pre>{% for m in matches[:20] %}{{ m }}
+{% endfor %}{% if matches|length > 20 %}... and {{ matches|length - 20 }} more{% endif %}</pre>
+  </div>
+
+  <form method="post" action="{{ url_for('remove_execute') }}">
+    <input type="hidden" name="artist" value="{{ artist }}">
+    {% if album %}<input type="hidden" name="album" value="{{ album }}">{% endif %}
+    <label class="checkline"><input type="checkbox" name="blacklist" value="1"> Also stop recommending this artist in future runs</label>
+    <button type="submit" class="danger" onsubmit="return confirm('Move these files to Trash?');">Move to Trash</button>
+    <a class="btn secondary" href="{{ url_for('library_page') }}">Cancel</a>
+  </form>
+</div>
+{% else %}
+<p class="empty">Nothing found for {{ target }} in the library.</p>
+<a class="btn secondary" href="{{ url_for('library_page') }}">Back to Library</a>
+{% endif %}
+{% endblock %}

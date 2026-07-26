@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Music{% endblock %} - Music Pipeline</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface-1:      #fcfcfb;
+    --page:           #f9f9f7;
+    --text-primary:   #0b0b0b;
+    --text-secondary: #52514e;
+    --text-muted:     #898781;
+    --gridline:       #e1e0d9;
+    --border:         rgba(11,11,11,0.10);
+    --accent:         #2a78d6;
+    --accent-dark:    #3987e5;
+    --danger:         #c0392b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --surface-1:      #1a1a19;
+      --page:           #0d0d0d;
+      --text-primary:   #ffffff;
+      --text-secondary: #c3c2b7;
+      --text-muted:     #898781;
+      --gridline:       #2c2c2a;
+      --border:         rgba(255,255,255,0.10);
+      --accent:         #3987e5;
+      --accent-dark:    #3987e5;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--text-primary);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 24px 24px 64px; }
+  nav {
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-1);
+  }
+  nav .wrap { max-width: 900px; padding: 0 24px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  nav a {
+    display: inline-block;
+    padding: 14px 12px;
+    color: var(--text-secondary);
+    text-decoration: none;
+    font-size: 14px;
+    font-weight: 500;
+    border-bottom: 2px solid transparent;
+  }
+  nav a:hover { color: var(--text-primary); }
+  nav a.active { color: var(--text-primary); border-bottom-color: var(--accent); }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 28px 0 12px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.03em; }
+  p.subtitle { color: var(--text-secondary); font-size: 14px; margin: 0 0 24px; }
+  .card {
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 20px;
+    margin-bottom: 16px;
+  }
+  .stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 24px; }
+  .stat-tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; }
+  .stat-label { font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; }
+  .stat-value { font-size: 26px; font-weight: 600; font-variant-numeric: proportional-nums; }
+  .stat-sub { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--gridline); vertical-align: top; }
+  th { color: var(--text-secondary); font-weight: 600; font-size: 12px; }
+  tr:last-child td { border-bottom: none; }
+  .table-scroll { overflow-x: auto; }
+  .empty { color: var(--text-muted); font-size: 13px; }
+  label { display: block; font-size: 13px; color: var(--text-secondary); margin: 14px 0 6px; }
+  label:first-child { margin-top: 0; }
+  input[type=text], input[type=number], textarea, select {
+    width: 100%;
+    font: inherit;
+    font-size: 14px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--page);
+    color: var(--text-primary);
+  }
+  textarea { min-height: 140px; font-family: ui-monospace, Consolas, monospace; resize: vertical; }
+  .checkline { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 6px 0; color: var(--text-primary); }
+  .checkline input { width: auto; }
+  button, .btn {
+    display: inline-block;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    padding: 9px 16px;
+    margin-top: 16px;
+    border: none;
+    border-radius: 6px;
+    background: var(--accent);
+    color: #fff;
+    cursor: pointer;
+    text-decoration: none;
+  }
+  @media (prefers-color-scheme: dark) { button, .btn { background: var(--accent-dark); } }
+  button.secondary, .btn.secondary { background: transparent; color: var(--text-secondary); border: 1px solid var(--border); }
+  button.danger { background: var(--danger); }
+  form.inline { display: inline; }
+  .flash { background: var(--surface-1); border: 1px solid var(--accent); border-radius: 8px; padding: 12px 16px; margin-bottom: 20px; font-size: 13px; white-space: pre-wrap; }
+  .hint { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+  code, pre { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  pre { background: var(--page); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; overflow-x: auto; white-space: pre-wrap; }
+  .log-lines { background: var(--page); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; max-height: 420px; overflow-y: auto; white-space: pre-wrap; }
+  .status-pill { display: inline-block; font-size: 12px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); margin-left: 8px; }
+  .status-running { color: var(--accent); border-color: var(--accent); }
+  .status-done { color: #1baf7a; border-color: #1baf7a; }
+  .status-error { color: var(--danger); border-color: var(--danger); }
+</style>
+</head>
+<body>
+<nav>
+  <div class="wrap">
+    <a href="{{ url_for('home') }}" {% if active=='home' %}class="active"{% endif %}>Home</a>
+    <a href="{{ url_for('library_page') }}" {% if active=='library' %}class="active"{% endif %}>Library</a>
+    <a href="{{ url_for('recommend_page') }}" {% if active=='recommend' %}class="active"{% endif %}>Get New Music</a>
+    <a href="{{ url_for('playlist_page') }}" {% if active=='playlist' %}class="active"{% endif %}>Playlist</a>
+    <a href="{{ url_for('fetch_page') }}" {% if active=='fetch' %}class="active"{% endif %}>Fetch Tracks</a>
+    <a href="{{ url_for('gaps_page') }}" {% if active=='gaps' %}class="active"{% endif %}>Find Gaps</a>
+    <a href="{{ url_for('undo_page') }}" {% if active=='undo' %}class="active"{% endif %}>Undo</a>
+    <a href="{{ url_for('dashboard_page') }}" {% if active=='dashboard' %}class="active"{% endif %}>Dashboard</a>
+    <a href="{{ url_for('settings_page') }}" {% if active=='settings' %}class="active"{% endif %}>Settings</a>
+  </div>
+</nav>
+<div class="wrap">
+  {% with messages = get_flashed_messages() %}
+    {% if messages %}
+      {% for m in messages %}<div class="flash">{{ m }}</div>{% endfor %}
+    {% endif %}
+  {% endwith %}
+  {% block content %}{% endblock %}
+</div>
+</body>
+</html>

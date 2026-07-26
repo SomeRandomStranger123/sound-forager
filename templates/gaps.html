@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Find Gaps{% endblock %}
+{% block content %}
+<h1>Find incomplete albums</h1>
+<p class="subtitle">Compares every album you own against its official tracklist. Read-only until you choose to fill something in.</p>
+
+<form method="post" action="{{ url_for('gaps_scan') }}">
+  <label for="artist">Limit to one artist (optional)</label>
+  <input type="text" id="artist" name="artist" placeholder="e.g. Kesha">
+  <button type="submit">Scan for gaps</button>
+</form>
+<p class="hint">This can take a little while - it checks each album against the iTunes catalog.</p>
+{% endblock %}

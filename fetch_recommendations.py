@@ -2,9 +2,9 @@
 # SomeRandomStranger123
 # 7/25/2026
 # Takes an approved list of "Artist - Title" recommendations, fetches audio for
-# each via yt-dlp, tags it with canonical metadata + cover art from the iTunes
-# Search API, drops it in the configured Incoming folder (INCOMING_DIR, see
-# config.py), then runs organize_new_music.py to fold it into the library.
+# each via yt-dlp, tags it with canonical metadata + cover art + genre from the
+# iTunes Search API, drops it in the configured Incoming folder (INCOMING_DIR,
+# see config.py), then runs organize_new_music.py to fold it into the library.
 # Every track is logged (music_log.py); a failure on one track never stops
 # the rest of the batch.
 #
@@ -266,12 +266,13 @@ def itunes_lookup(artist, title):
         "artist": r.get("artistName") or artist,
         "title": r.get("trackName") or title,
         "album": r.get("collectionName") or "",
+        "genre": r.get("primaryGenreName") or "",
         "cover": cover,
     }
 
 
 # Tag a downloaded mp3 with its canonical metadata/cover and move it into Incoming.
-def tag_and_stage(mp3_path, artist, title, album, cover):
+def tag_and_stage(mp3_path, artist, title, album, cover, genre=""):
     # Read (or create) the file's ID3 tags.
     try:
         tags = EasyID3(mp3_path)
@@ -283,6 +284,10 @@ def tag_and_stage(mp3_path, artist, title, album, cover):
     tags["albumartist"] = artist
     tags["title"] = title
     tags["album"] = album
+    # Genre comes straight from iTunes's catalog entry - only set it when we
+    # actually got one back, rather than overwriting with a blank tag.
+    if genre:
+        tags["genre"] = genre
     tags.save()
 
     # Attach the cover art, if we found one.
@@ -315,9 +320,9 @@ def fetch_one(query, batch_id, forced_album=None):
         meta = itunes_lookup(query_artist, query_title) if query_artist else None
         if meta:
             artist, title, album = meta["artist"], meta["title"], meta["album"]
-            cover = meta["cover"]
+            genre, cover = meta["genre"], meta["cover"]
         else:
-            artist, title, album, cover = query_artist or "Unknown", query_title, "", None
+            artist, title, album, genre, cover = query_artist or "Unknown", query_title, "", "", None
 
         # A track's own catalog entry often still points at its pre-release single
         # (album == the song itself), even once the real album is out - trust the
@@ -327,7 +332,7 @@ def fetch_one(query, batch_id, forced_album=None):
 
         # Tag and move the file into Incoming.
         try:
-            dest = tag_and_stage(mp3_path, artist, title, album, cover)
+            dest = tag_and_stage(mp3_path, artist, title, album, cover, genre)
         except Exception as e:
             print(f"FAILED (tagging): {query} -> {e}")
             music_log.log_event(batch_id, "fetch", "failed", query=query, note=e)
