@@ -59,6 +59,15 @@ python -c "import music_log; print('\n'.join(music_log.read_blacklisted_artists(
 ```
 Empty output just means nothing's blacklisted - nothing to pass into Phase 1.
 
+Also pull the recommendation-cutoff year, if the user has set one on the
+Settings page's "Recommendation cutoff" field (see `webapp.py`'s
+`/settings/min-artist-year`, backed by `config.MIN_ARTIST_YEAR`):
+```
+python -c "import config; print(config.MIN_ARTIST_YEAR or '')"
+```
+Empty output means no cutoff is set - Phase 1 recommends from any era, same
+as before this existed.
+
 Mint the batch id that every later stage will log and fetch under:
 ```
 python -c "import music_log; print(music_log.new_batch_id())"
@@ -182,6 +191,18 @@ here. Tell every agent explicitly: "never suggest a track by any of these
 artists, under any circumstances - the user has removed their music and asked
 not to see it recommended again." These artists came from `remove_music.py`,
 where removing an artist optionally blacklists them going forward.
+
+If Phase 0's cutoff-year check returned a value, embed it in every Phase 1
+agent's prompt **except the wildcard-different-era agent** (its whole job is
+deliberately surfacing an older decade - a cutoff would fight its own
+purpose). Frame it as advisory, not a hard rule like the blacklist above - an
+agent can't reliably verify an artist's exact debut year from its own
+knowledge, so overblocking a real match is worse than the occasional miss:
+"lean away from recommending an artist you believe debuted before {year},
+unless they're a well-known act still actively releasing new music - when
+you're not confident either way, it's fine to include them anyway." This
+exists because the user found some past recommendations skewed toward older
+artists they'd rather not add more of.
 
 The 7 types, each keeping its original angle:
 

@@ -3,6 +3,21 @@
 Personal tooling for maintaining a tagged, organized music library, plus a
 Claude Code skill that recommends and fetches new tracks automatically.
 
+## Contents
+
+- [Why this exists](#why-this-exists)
+- [Audio quality](#audio-quality)
+- [A note on legality](#a-note-on-legality)
+- [Layout](#layout)
+- [Configuration](#configuration)
+- [Setup](#setup)
+- [Scripts](#scripts)
+- [Common commands](#common-commands)
+- [Claude Code skill](#claude-code-skill)
+- [Web app](#web-app)
+- [Safety](#safety)
+- [Not included](#not-included)
+
 ## Why this exists
 
 Streaming apps (Spotify, etc.) tend to recommend from the same shallow,
@@ -107,6 +122,7 @@ to point it at your own layout:
 | `MUSIC_AGENT_LOG_PATH` | Just the agent usage log CSV. |
 | `MUSIC_DASHBOARD_PATH` | Just the generated dashboard HTML file. |
 | `MUSIC_BLACKLIST_PATH` | Just the artist blacklist CSV. |
+| `MUSIC_AGE_CACHE_PATH` | Just the artist/album age lookup cache. |
 
 For the common case - pointing the whole layout at one folder - run
 `set_music_root.py` instead of setting `MUSIC_ROOT` by hand:
@@ -129,13 +145,17 @@ expects, update the `cd` path at the top of each phase in
 
 ## Setup
 
-Dependencies (no `requirements.txt` yet - install directly):
+Core dependencies:
 ```
-python -m pip install mutagen yt-dlp keyring flask
+python -m pip install -r requirements.txt
 ```
 `yt-dlp` also needs to be on PATH as a CLI tool, separate from the pip
-package, since the scripts shell out to it. `flask` is only needed for the
-[web app](#web-app) below - skip it if you're staying CLI-only.
+package, since the scripts shell out to it. `flask` isn't in
+`requirements.txt` since it's only needed for the [web app](#web-app) below -
+skip it if you're staying CLI-only:
+```
+python -m pip install flask
+```
 
 One-time Navidrome credential setup, run in your own terminal (not through
 Claude Code - it prompts interactively, and the password should never pass
@@ -170,6 +190,8 @@ recommendation source.
 | `music_log.py` | Shared CSV logger used by the scripts above - not run directly. |
 | `remove_music.py` | Removes an artist (or one of their albums) - moves every matching file to Trash, same as `undo_batch.py`. Shows the artist's debut year (via `artist_info.py`) before you confirm, and optionally blacklists the artist so `music-pipeline` never recommends them again. |
 | `artist_info.py` | Looks up an artist's debut/formed year via MusicBrainz (no key needed). Used by `remove_music.py`; not run directly otherwise. |
+| `artist_catalog.py` | Looks up an artist's full album discography via the iTunes Search API. Used by `webapp.py`'s Artist page to compare everything an artist has ever released against what's already on disk. |
+| `music_age.py` | Looks up an artist's debut year and an album's release year (MusicBrainz + iTunes Search API), backed by a persistent on-disk cache (`config.AGE_CACHE_PATH`) so the webapp's Library page can show ages without re-querying either API on every load. Used by `webapp.py`'s Library/Old Artists pages. |
 | `navidrome_playlist.py` | Creates a Navidrome playlist from a list of `"Artist - Title"` tracks already in the library, resolving each to a song id via the Subsonic API. Used by the `music-playlist` Claude Code skill; needs the same Navidrome credentials as `navidrome_top.py`. |
 | `webapp.py` | Local Flask front end over the scripts above - point-and-click fetch/gaps/undo/dashboard/settings/remove, plus a browser-based trigger for the recommendation pipeline. See [Web app](#web-app) below. |
 
@@ -183,7 +205,12 @@ python undo_batch.py --selftest
 python webapp.py --selftest
 python remove_music.py --selftest
 python artist_info.py --selftest
+python artist_catalog.py --selftest
 python navidrome_playlist.py --selftest
+python music_age.py --selftest
+python music_log.py --selftest
+python dashboard.py --selftest
+python confirm_run_params.py --selftest
 ```
 
 ## Common commands
@@ -268,10 +295,25 @@ batch/track/cost/token totals.
 runs a local Flask front end over everything above, for anyone who'd rather
 click than remember script names/flags:
 
-- **Library** - browse/search what you own, and remove an artist or one of
-  their albums (with a confirmation showing the artist's debut year and what
-  will move to Trash, plus an optional "stop recommending this artist"
-  checkbox) via `remove_music.py`.
+- **Library** - browse/search what you own, each artist/album shown with its
+  cached debut/release year (`music_age.py`, MusicBrainz + iTunes) so you can
+  spot old music at a glance; a "Refresh age data" button runs a background
+  job to look up anything not cached yet. Remove an artist or one of their
+  albums (with a confirmation showing the artist's debut year and what will
+  move to Trash, plus an optional "stop recommending this artist" checkbox)
+  via `remove_music.py`.
+- **Old Artists** - given a cutoff year, lists every owned artist whose
+  cached debut year is older than it, with a checkbox per artist to
+  bulk-remove them to Trash in one action (optionally blacklisting them too).
+  Only ever reads the age cache - run "Refresh age data" on the Library page
+  first if an artist you expect to see is missing.
+- **Artist** - look up one artist's full discography via `artist_catalog.py`
+  (iTunes Search API), compared album-by-album against what you already own,
+  so you can check off and fetch whichever albums/EPs/singles are missing.
+  Catalog entries only fuzzily credited to the artist (a real collab, an
+  alternate spelling, or a coincidentally similar but different artist) get a
+  second opinion from a headless `claude` call before being trusted - see the
+  Windows troubleshooting note below for the same `claude` CLI requirement.
 - **Fetch tracks** - the same `"Artist - Title"` flow as
   `fetch_recommendations.py`, with a live status page instead of a terminal.
 - **Find gaps** - runs `find_incomplete_albums.py`, then lets you pick which

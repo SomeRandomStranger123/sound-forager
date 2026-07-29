@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Old Artists{% endblock %}
+{% block content %}
+<h1>Old Artists</h1>
+<p class="subtitle">Find owned artists whose cached debut year is older than a cutoff, using
+  whatever's already in the age cache - run one of the "Refresh via..." buttons on the Library
+  page first if an artist you expect to see here is missing (no cached year means it can't be
+  judged yet). A "~" marks a debut year that came from AI ("Refresh via AI") rather than a
+  verified MusicBrainz lookup - worth a second glance before removing on the strength of it
+  alone.</p>
+
+<form method="get" action="{{ url_for('old_artists_page') }}">
+  <label for="before">Show artists active before</label>
+  <input type="number" id="before" name="before" value="{{ before }}" placeholder="e.g. 2000">
+  <button type="submit">Find</button>
+</form>
+
+{% if cutoff is not none %}
+  {% if old_artists %}
+  <form method="post" action="{{ url_for('old_artists_remove') }}">
+    <input type="hidden" name="before" value="{{ before }}">
+    <table style="margin-top:16px">
+      <thead><tr><th></th><th>Artist</th><th>Active since</th></tr></thead>
+      <tbody>
+        {% for a in old_artists %}
+        <tr>
+          <td><input type="checkbox" name="artist" value="{{ a.artist }}" id="old{{ loop.index0 }}"></td>
+          <td><label for="old{{ loop.index0 }}" style="margin:0">{{ a.artist }}</label></td>
+          <td>{% if a.debut_source == 'ai' %}<span title="AI estimate, not verified via MusicBrainz">~{{ a.debut_year }}</span>{% else %}{{ a.debut_year }}{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div class="checkline">
+      <input type="checkbox" name="blacklist" id="blacklist-old">
+      <label for="blacklist-old" style="margin:0">Also stop recommending these artists in future runs</label>
+    </div>
+    <button type="submit" class="danger" onclick="return confirm('Move every checked artist to Trash?');">Remove checked artists</button>
+  </form>
+  {% else %}
+  <p class="empty">No cached artist is known to be active before {{ cutoff }}.</p>
+  {% endif %}
+{% endif %}
+{% endblock %}

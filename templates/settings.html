@@ -15,6 +15,7 @@
     <tr><td>Track log</td><td>{{ paths.LOG_PATH }}</td></tr>
     <tr><td>Agent usage log</td><td>{{ paths.AGENT_LOG_PATH }}</td></tr>
     <tr><td>Dashboard file</td><td>{{ paths.DASHBOARD_PATH }}</td></tr>
+    <tr><td>Age cache</td><td>{{ paths.AGE_CACHE_PATH }}</td></tr>
     <tr><td>Navidrome</td><td>{{ "Configured" if navidrome_configured else "Not configured" }}</td></tr>
     <tr><td>claude CLI</td><td>{{ "Found on PATH" if claude_available else "Not found on PATH" }}</td></tr>
   </tbody>
@@ -29,6 +30,21 @@
     <div class="hint">Sets MUSIC_ROOT as a persistent Windows user environment variable
       (same as <code>set_music_root.py</code>). This running web app won't pick it up until
       you restart it - open a new terminal and re-run <code>python webapp.py</code> afterward.</div>
+    <button type="submit">Save</button>
+  </form>
+</div>
+
+<h2>Recommendation cutoff</h2>
+<div class="card">
+  <p>The <code>music-pipeline</code> skill treats this as a soft steer, not a hard block (an
+  agent can't verify an exact debut year) - it's told to lean away from recommending artists
+  older than this year, except the wildcard-different-era angle, whose whole job is exploring
+  older decades on purpose.</p>
+  <form method="post" action="{{ url_for('settings_change_min_artist_year') }}">
+    <label for="min_artist_year">Don't recommend artists that debuted before</label>
+    <input type="number" id="min_artist_year" name="min_artist_year" value="{{ min_artist_year or '' }}" placeholder="e.g. 2000">
+    <div class="hint">Blank clears the cutoff (recommend from any era, same as today). This
+      running web app won't pick up a change until you restart it, same as MUSIC_ROOT above.</div>
     <button type="submit">Save</button>
   </form>
 </div>

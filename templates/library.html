@@ -4,18 +4,47 @@
 <h1>Library</h1>
 <p class="subtitle">{{ artists|length }} artist(s) owned.</p>
 
+<div>
+  <form method="post" action="{{ url_for('library_refresh_ages_musicbrainz') }}" class="inline">
+    <button type="submit" class="secondary">Refresh via MusicBrainz</button>
+  </form>
+  <form method="post" action="{{ url_for('library_refresh_ages_itunes') }}" class="inline">
+    <button type="submit" class="secondary">Refresh via iTunes</button>
+  </form>
+  <form method="post" action="{{ url_for('library_refresh_ages_ai') }}" class="inline">
+    <button type="submit" class="secondary">Refresh via AI (fast, unverified)</button>
+  </form>
+</div>
+<a class="btn secondary" href="{{ url_for('old_artists_page') }}">Find old artists</a>
+<p class="hint">MusicBrainz fills in artist debut years, iTunes fills in album release years -
+  both are rate-limited, so a large library takes a few minutes. "Refresh via AI" asks Claude
+  subagents to recall years from their own knowledge instead, for whatever's still missing -
+  much faster since there's no shared rate limit, but every year it produces is a guess, not a
+  verified lookup, and shows with a "~" for that reason.</p>
+
 <input type="text" id="filter" placeholder="Filter by artist or album..." autofocus>
 
 <table style="margin-top:16px">
-  <thead><tr><th>Artist</th><th>Albums</th><th></th></tr></thead>
+  <thead><tr><th>Artist</th><th>Active since</th><th>Albums</th><th></th></tr></thead>
   <tbody id="rows">
     {% for a in artists %}
-    <tr data-search="{{ (a.artist ~ ' ' ~ a.albums|join(' '))|lower }}">
+    <tr data-search="{{ (a.artist ~ ' ' ~ a.albums|map(attribute='name')|join(' '))|lower }}">
       <td>{{ a.artist }}</td>
+      <td>
+        {% if a.debut_year %}
+          {% if a.debut_source == 'ai' %}
+            <span title="AI estimate, not verified via MusicBrainz">~{{ a.debut_year }} ({{ a.age }} yrs)</span>
+          {% else %}
+            Active since {{ a.debut_year }} ({{ a.age }} yrs)
+          {% endif %}
+        {% else %}
+          Unknown
+        {% endif %}
+      </td>
       <td>
         {% if a.albums %}
           {% for album in a.albums %}
-            <a href="{{ url_for('remove_confirm', artist=a.artist, album=album) }}">{{ album }}</a>{{ ', ' if not loop.last }}
+            <a href="{{ url_for('remove_confirm', artist=a.artist, album=album.name) }}">{{ album.name }}</a>{% if album.year %}<span{% if album.source == 'ai' %} title="AI estimate, not verified via iTunes"{% endif %}> ({% if album.source == 'ai' %}~{% endif %}{{ album.year }})</span>{% endif %}{{ ', ' if not loop.last }}
           {% endfor %}
         {% else %}
           (singles only)
@@ -24,7 +53,7 @@
       <td><a class="btn secondary" href="{{ url_for('remove_confirm', artist=a.artist) }}">Remove artist</a></td>
     </tr>
     {% else %}
-    <tr><td colspan="3" class="empty">No artists in the library yet.</td></tr>
+    <tr><td colspan="4" class="empty">No artists in the library yet.</td></tr>
     {% endfor %}
   </tbody>
 </table>

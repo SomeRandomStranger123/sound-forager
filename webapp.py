@@ -38,12 +38,14 @@ import uuid
 
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, url_for
 
+import artist_catalog
 import artist_info
 import config
 import dashboard
 import fetch_recommendations
 import fill_gaps
 import find_incomplete_albums
+import music_age
 import music_log
 import navidrome_playlist
 import organize_new_music
@@ -75,6 +77,7 @@ CLAUDE_ALLOWED_TOOLS = "Bash,Agent"  # Tools pre-approved for the headless `clau
 # Verified against a live `claude` CLI install: subagent spawning worked fine in headless mode with
 # "Agent" left out of --allowedTools entirely (permission_denials came back empty), so this string
 # isn't actually gating anything today - left as-is since it doesn't hurt, but it's not load-bearing.
+HEARTBEAT_SECONDS = 20  # How long a headless run can go quiet before _run_claude prints a "still working" line.
 
 # The 7 recommendation types the music-pipeline skill's Phase 1 can spawn, same order as SKILL.md.
 RECOMMEND_TYPES = [
@@ -95,6 +98,16 @@ _RESULT_BLOCK_RE = re.compile(
 # Matches the delimited block the playlist Stage A prompt tells Claude to end its reply with.
 _PLAYLIST_RESULT_BLOCK_RE = re.compile(
     r"===PLAYLIST_RESULT_JSON===\s*(\{.*?\})\s*===END_PLAYLIST_RESULT_JSON===", re.DOTALL
+)
+
+# Matches the delimited block the music-age-lookup skill's prompt tells Claude to end its reply with.
+_AGE_RESULT_BLOCK_RE = re.compile(
+    r"===AGE_RESULT_JSON===\s*(\{.*?\})\s*===END_AGE_RESULT_JSON===", re.DOTALL
+)
+
+# Matches the delimited block the artist-credit disambiguation prompt tells Claude to end its reply with.
+_ARTIST_MATCH_RESULT_BLOCK_RE = re.compile(
+    r"===ARTIST_MATCH_RESULT_JSON===\s*(\{.*?\})\s*===END_ARTIST_MATCH_RESULT_JSON===", re.DOTALL
 )
 
 
@@ -270,11 +283,19 @@ def _build_stage_b_prompt(batch_id, tracks):
 # is happening and here's roughly what," not a full transcript.
 def _log_claude_event(event):
     etype = event.get("type")
-    # An assistant turn that used a tool - print which tool and a short detail about it.
     if etype == "assistant":
         for block in (event.get("message") or {}).get("content", []):
+            # Claude's own running narration ("I'll spawn 8 subagents...") - printing this is
+            # what keeps the log from going quiet during the long stretch between spawning a
+            # batch of subagents and them all reporting back, which otherwise reads as hung.
+            if block.get("type") == "text":
+                preview = " ".join((block.get("text") or "").split())[:160]
+                if preview:
+                    print(f"  {preview}")
+                continue
             if block.get("type") != "tool_use":
                 continue
+            # An assistant turn that used a tool - print which tool and a short detail about it.
             tool_input = block.get("input") or {}
             detail = tool_input.get("description") or tool_input.get("command") or tool_input.get("prompt") or ""
             print(f"  [{block.get('name', 'tool')}] {str(detail)[:100]}".rstrip())
@@ -325,6 +346,7 @@ def _run_claude(prompt, timeout):
     # until stdout closes or the deadline passes.
     final_result = None
     deadline = time.monotonic() + timeout
+    last_activity = time.monotonic()  # last time a real event (or heartbeat) was printed.
     while True:
         # Check the deadline before every read - kill and fail loudly if time's up.
         remaining = deadline - time.monotonic()
@@ -334,7 +356,13 @@ def _run_claude(prompt, timeout):
         try:
             raw_line = line_queue.get(timeout=min(remaining, 1.0))
         except queue.Empty:
-            continue  # no new output yet - loop back around so the deadline check above still fires
+            # No new output yet - a spawned subagent can easily think for 30-60s with nothing
+            # streaming from it at all (only the top-level session's own events show up here),
+            # so print a periodic reassurance instead of leaving the log looking hung.
+            if time.monotonic() - last_activity >= HEARTBEAT_SECONDS:
+                print("  ...still working (a subagent is still thinking - this is normal, not stuck)...")
+                last_activity = time.monotonic()
+            continue  # loop back around so the deadline check above still fires
         # A None sentinel means stdout closed - the process is done producing output.
         if raw_line is None:
             break
@@ -346,6 +374,7 @@ def _run_claude(prompt, timeout):
             event = json.loads(raw_line)
         except json.JSONDecodeError:
             continue  # shouldn't normally happen with stream-json - ignore stray non-JSON noise
+        last_activity = time.monotonic()
         _log_claude_event(event)
         if event.get("type") == "result":
             final_result = event
@@ -409,6 +438,57 @@ def _parse_playlist_result(text):
     return data
 
 
+# Build the prompt for the headless "AI age lookup" call - see the music-age-lookup skill
+# for the actual fan-out/merge instructions this just points at. `missing` is a list of
+# (artist, album_or_None) pairs from music_age.missing_entries - album_or_None is None for
+# an artist-level item, an album name for an album-level one. `batch_id` is only used for the
+# agent-usage log (see music_log.log_agent_usage) - it has nothing to do with a fetch/undo batch.
+def _build_age_lookup_prompt(batch_id, missing):
+    lines = [
+        'Follow the music-age-lookup skill for this project '
+        '(see .claude\\skills\\music-age-lookup\\SKILL.md). '
+        f'Use batch id "{batch_id}" (already minted) for the agent-usage logging call it describes.',
+        '',
+        'Look up a year for every one of these items (an artist debut year, or an album '
+        'release year when an album is given):',
+        '',
+    ]
+    lines += [f"- {artist} - {album}" if album else f"- {artist} (artist)" for artist, album in missing]
+    return "\n".join(lines)
+
+
+# Pull the AGE_RESULT_JSON block out of the AI age-lookup call's result text.
+def _parse_age_lookup_result(text):
+    m = _AGE_RESULT_BLOCK_RE.search(text or "")
+    if not m:
+        raise RuntimeError("Couldn't find an AGE_RESULT_JSON block in Claude's output.")
+    data = json.loads(m.group(1))
+    if "artists" not in data or "albums" not in data:
+        raise RuntimeError("AGE_RESULT_JSON block was missing 'artists' or 'albums'.")
+    return data
+
+
+# Job body for the AI age-lookup route - calls Claude headlessly to recall debut/release
+# years for whatever's still missing from music_age.py's cache, then records whatever came
+# back (tagged source="ai" by record_ai_results, which never overwrites a verified entry).
+def _run_age_lookup_ai(missing):
+    if not missing:
+        print("Nothing missing - every artist/album already has a cached year.")
+        return {"written": 0}
+    batch_id = music_log.new_batch_id()
+    print(f"Batch: {batch_id}")
+    print(f"Asking claude headlessly for {len(missing)} missing year(s) (answered from its own "
+          f"knowledge, no MusicBrainz/iTunes calls - this is the fast, unverified path)...")
+    text = _run_claude(_build_age_lookup_prompt(batch_id, missing), timeout=900)
+    print(text)
+    result = _parse_age_lookup_result(text)
+    album_years = [(a["artist"], a["album"], a["year"]) for a in result["albums"]]
+    written = music_age.record_ai_results(result["artists"], album_years)
+    print(f"\nRecorded {written} new AI-estimated year(s) (existing verified entries were never "
+          f"overwritten).")
+    return {"written": written}
+
+
 # Job body for playlist Stage A - calls Claude headlessly to propose a tracklist from the
 # owned library, similar to the given seed tracks.
 def _run_playlist_stage_a(seed_tracks):
@@ -467,6 +547,140 @@ def _run_gaps_scan(artist_filter):
     return results
 
 
+# Build the prompt for the headless "artist-credit disambiguation" call. Some catalog entries
+# come back credited under a name that's only a FUZZY match to the artist being scanned (see
+# artist_catalog.ARTIST_MATCH_THRESHOLD) - could be a real collaboration credit, an alternate or
+# mistagged spelling for this same artist, or a totally different, unrelated artist who just
+# happens to have a near-identical name (this bit us for real: scanning "Waterparks" also pulled
+# in a Russian artist called "WaterPark", whose name scores 0.947 similarity - too close to a
+# real alternate credit to separate with a stricter number). A fuzzy ratio can't tell those two
+# cases apart, so this hands the judgment to Claude's own knowledge of the artist's discography.
+def _build_artist_match_prompt(artist_name, ambiguous):
+    lines = [
+        f'For the music artist "{artist_name}", judge whether each of the following iTunes '
+        'catalog entries is genuinely a release by that same artist - using your own knowledge '
+        'of their discography (studio albums, EPs, singles, remixes, and collaborations) - versus '
+        'a different, unrelated artist who just happens to have a similar or homonymous name. '
+        'An entry credited under an alternate spelling, a featured-artist/collab credit, or a '
+        'mistagged variant should still count as a match if you recognize the album/single as '
+        'actually theirs.',
+        '',
+        'Entries to judge (each with its iTunes collection id, the raw artist credit on file, and '
+        'the album/single name):',
+        '',
+    ]
+    lines += [f"- id {c['collection_id']}: credited as \"{c['credited_as']}\" - \"{c['album']}\"" for c in ambiguous]
+    lines += [
+        '',
+        'Respond with exactly one block in this exact format, and nothing else after it:',
+        '',
+        '===ARTIST_MATCH_RESULT_JSON===',
+        '{"matches": [{"collection_id": 123, "match": true}]}',
+        '===END_ARTIST_MATCH_RESULT_JSON===',
+    ]
+    return "\n".join(lines)
+
+
+# Pull the ARTIST_MATCH_RESULT_JSON block out of the artist-match AI judge call's result text.
+def _parse_artist_match_result(text):
+    m = _ARTIST_MATCH_RESULT_BLOCK_RE.search(text or "")
+    if not m:
+        raise RuntimeError("Couldn't find an ARTIST_MATCH_RESULT_JSON block in Claude's output.")
+    data = json.loads(m.group(1))
+    if "matches" not in data:
+        raise RuntimeError("ARTIST_MATCH_RESULT_JSON block had no 'matches' field.")
+    return data
+
+
+# Ask claude headlessly to judge which of the given ambiguous-artist-credit catalog entries are
+# genuinely by `artist_name` (see _build_artist_match_prompt for why a similarity threshold alone
+# can't do this reliably). Returns {collection_id: bool}. Fails CLOSED on any problem (a malformed
+# reply, a timeout, an unparseable block) - every ambiguous entry defaults to "not a match", since
+# letting a genuine homonym artist's tracks slip into a fetch (writing the wrong artist's files
+# into the library) is worse than a real alternate credit being excluded and needing a re-scan.
+def _judge_ambiguous_artist_credits(artist_name, ambiguous):
+    print(f"Asking claude to judge {len(ambiguous)} ambiguous artist credit(s) - could be a real "
+          f"collab/alternate spelling, or a different, similarly-named artist...")
+    try:
+        text = _run_claude(_build_artist_match_prompt(artist_name, ambiguous), timeout=300)
+        result = _parse_artist_match_result(text)
+    except Exception as e:
+        print(f"AI disambiguation failed ({e}) - excluding all {len(ambiguous)} ambiguous credit(s) to be safe.")
+        return {c["collection_id"]: False for c in ambiguous}
+    verdicts = {m.get("collection_id"): bool(m.get("match")) for m in result.get("matches", [])}
+    kept = sum(1 for c in ambiguous if verdicts.get(c["collection_id"]))
+    print(f"AI judged {kept}/{len(ambiguous)} ambiguous credit(s) as genuine.")
+    # Anything claude's reply didn't cover also fails closed, same as a malformed reply would.
+    return {c["collection_id"]: verdicts.get(c["collection_id"], False) for c in ambiguous}
+
+
+# Job body for an artist scan - pulls the artist's full discography via artist_catalog.py,
+# then compares each catalog album against the local library (fuzzy folder match, same
+# threshold find_incomplete_albums.find_album_match uses) to work out what's missing.
+# Every result row carries the artist name too (not just the album), since /artist/fetch
+# needs it to build "Artist - Title" queries per selected album.
+def _run_artist_scan(artist_name):
+    catalog = artist_catalog.get_discography(artist_name)
+    if not catalog:
+        print(f"No confident iTunes match found for {artist_name!r}.")
+        return []
+
+    # Some catalog entries are only a fuzzy (not exact-token) match on artist credit - could be a
+    # real collab/alternate spelling, or a coincidentally similar but genuinely different artist
+    # (see _build_artist_match_prompt above for why this needs an AI second opinion instead of a
+    # tighter threshold). Ambiguous entries default to excluded if claude isn't available - see
+    # _judge_ambiguous_artist_credits's fail-closed note.
+    ambiguous = [c for c in catalog if not artist_catalog.is_exact_credit(artist_name, c["credited_as"])]
+    if ambiguous:
+        if _claude_available():
+            verdicts = _judge_ambiguous_artist_credits(artist_name, ambiguous)
+        else:
+            print(f"claude CLI not found - excluding {len(ambiguous)} ambiguous artist credit(s) "
+                  f"without an AI second opinion (rerun once it's installed to have them reviewed).")
+            verdicts = {c["collection_id"]: False for c in ambiguous}
+        rejected_ids = {cid for cid, ok in verdicts.items() if not ok}
+        catalog = [c for c in catalog if c["collection_id"] not in rejected_ids]
+
+    # Find the artist's own library folder, case-insensitively - the on-disk folder name
+    # doesn't always match the catalog's canonical spelling/casing (e.g. "MGK" vs "mgk").
+    local_artist = next(
+        (a for a in _list_library_artists() if a["artist"].lower() == artist_name.lower()), None
+    )
+
+    results = []
+    for entry in catalog:
+        album_name = entry["album"]
+        year = entry["year"]
+
+        # Find the best-matching local album folder for this catalog entry, if the artist
+        # is owned at all - same fuzzy-match threshold find_album_match() uses.
+        local_album = None
+        if local_artist and local_artist["albums"]:
+            local_album = max(
+                local_artist["albums"], key=lambda a: find_incomplete_albums.similarity(a, album_name)
+            )
+            if find_incomplete_albums.similarity(local_album, album_name) < 0.5:
+                local_album = None  # best candidate still wasn't a confident enough match
+
+        if local_album:
+            # Owned (at least partially) - compare local tags against the official tracklist.
+            album_path = os.path.join(config.LIBRARY_DIR, local_artist["artist"], local_album)
+            have = find_incomplete_albums.local_titles(album_path)
+            official = find_incomplete_albums.official_track_titles(entry["collection_id"])
+            missing = [t for t in official if not any(find_incomplete_albums.similarity(t, h) >= 0.6 for h in have)]
+        else:
+            # No local folder at all for this album - every official track is missing.
+            missing = find_incomplete_albums.official_track_titles(entry["collection_id"])
+        owned = local_album is not None and not missing
+
+        print(f"{album_name} ({year or '????'}) - {'owned' if owned else f'{len(missing)} track(s) missing'}")
+        results.append({
+            "artist": artist_name, "album": album_name, "year": year, "owned": owned, "missing": missing,
+            "kind": entry["kind"],  # "single" / "ep" / "album" - lets job.html group the checklist into sections.
+        })
+    return results
+
+
 # ---- Routes -----------------------------------------------------------
 
 # Home page - top-line stats (reusing dashboard.py's own aggregation) plus quick links everywhere else.
@@ -490,10 +704,11 @@ def home():
     return render_template("home.html", active="home", stats=stats, library_dir=config.LIBRARY_DIR)
 
 
-# Library page - walks the library folder structure into artist/album data, same underlying
-# LIBRARY_DIR/SINGLES_ALBUM source library_summary.py uses, just structured instead of pre-formatted.
-@app.route("/library")
-def library_page():
+# Walks the library folder structure into plain artist/album-name data, same underlying
+# LIBRARY_DIR/SINGLES_ALBUM source library_summary.py uses. Shared by library_page (which
+# decorates this with cached age data) and the two age-related routes below, so all three
+# agree on exactly what's "in the library" right now.
+def _list_library_artists():
     artists = []
     if os.path.isdir(config.LIBRARY_DIR):
         # Walk every artist folder, alphabetically.
@@ -507,7 +722,133 @@ def library_page():
                 if a != organize_new_music.SINGLES_ALBUM and os.path.isdir(os.path.join(artist_path, a))
             )
             artists.append({"artist": artist, "albums": albums})
+    return artists
+
+
+# Library page - same artist/album walk as _list_library_artists, decorated with whatever
+# debut/release years are already in music_age.py's persistent cache, plus which source
+# produced each one ("api" = MusicBrainz/iTunes, "ai" = a Claude subagent's recollection -
+# see the three refresh routes below) so the template can flag an AI-sourced year as an
+# unverified estimate. Cache-only lookups - a normal page load must stay fast, so nothing
+# here ever calls MusicBrainz/iTunes/claude live; anything not yet cached renders as unknown.
+@app.route("/library")
+def library_page():
+    artists = []
+    for entry in _list_library_artists():
+        debut_year = music_age.cached_artist_debut_year(entry["artist"])
+        albums = [
+            {
+                "name": album,
+                "year": music_age.cached_album_release_year(entry["artist"], album),
+                "source": music_age.cached_album_release_source(entry["artist"], album),
+            }
+            for album in entry["albums"]
+        ]
+        artists.append({
+            "artist": entry["artist"],
+            "albums": albums,
+            "debut_year": debut_year,
+            "debut_source": music_age.cached_artist_debut_source(entry["artist"]),
+            "age": music_age.year_to_age(debut_year),
+        })
     return render_template("library.html", active="library", artists=artists)
+
+
+# Kick off a background job that walks the whole library and populates music_age.py's
+# persistent cache via MusicBrainz for whatever artist debut year isn't already known - can
+# take minutes purely from the rate-limit sleeps, so this always runs as a job, never inline.
+@app.route("/library/refresh-ages/musicbrainz", methods=["POST"])
+def library_refresh_ages_musicbrainz():
+    artist_albums = [(e["artist"], e["albums"]) for e in _list_library_artists()]
+    job_id = start_job(
+        "library_refresh_ages", f"Looking up debut years for {len(artist_albums)} artist(s) via MusicBrainz",
+        lambda: music_age.populate_cache(artist_albums, kinds=("artists",)), return_url=url_for("library_page"),
+    )
+    return redirect(url_for("job_page", job_id=job_id))
+
+
+# Same as library_refresh_ages_musicbrainz, but for album release years via iTunes instead.
+# Split into its own route/button (rather than one combined refresh) so a large library's
+# far-more-numerous album lookups can be run independently of the artist ones.
+@app.route("/library/refresh-ages/itunes", methods=["POST"])
+def library_refresh_ages_itunes():
+    artist_albums = [(e["artist"], e["albums"]) for e in _list_library_artists()]
+    album_count = sum(len(albums) for _artist, albums in artist_albums)
+    job_id = start_job(
+        "library_refresh_ages", f"Looking up release years for {album_count} album(s) via iTunes",
+        lambda: music_age.populate_cache(artist_albums, kinds=("albums",)), return_url=url_for("library_page"),
+    )
+    return redirect(url_for("job_page", job_id=job_id))
+
+
+# Third path: instead of querying MusicBrainz/iTunes (rate-limited to ~1 request every 1-3
+# seconds), have Claude subagents answer from their own training knowledge - see the
+# music-age-lookup skill for the actual fan-out. Much faster since there's no shared rate
+# limit to wait on, but every year it produces is a recollection, not a verified lookup
+# (see music_age.record_ai_results - it's tagged source="ai" and the Library page marks it
+# accordingly). Only asks about genuine gaps (music_age.missing_entries), same as the other
+# two buttons, and never overwrites an existing "api" answer.
+@app.route("/library/refresh-ages/ai", methods=["POST"])
+def library_refresh_ages_ai():
+    artist_albums = [(e["artist"], e["albums"]) for e in _list_library_artists()]
+    missing = music_age.missing_entries(artist_albums)
+    job_id = start_job(
+        "library_refresh_ages", f"Asking Claude for {len(missing)} missing year(s)",
+        lambda: _run_age_lookup_ai(missing), return_url=url_for("library_page"),
+    )
+    return redirect(url_for("job_page", job_id=job_id))
+
+
+# Old-artists page - lists every owned artist whose CACHED debut year is older than `before`,
+# using only what's already in music_age.py's cache (never triggers a live lookup here, same
+# as library_page). Artists with no known debut year are left out - nothing to judge them by.
+@app.route("/library/old")
+def old_artists_page():
+    before = request.args.get("before", "").strip()
+    cutoff = int(before) if before.isdigit() else None
+    old_artists = []
+    if cutoff is not None:
+        for entry in _list_library_artists():
+            year = music_age.cached_artist_debut_year(entry["artist"])
+            if year is not None and year < cutoff:
+                old_artists.append({
+                    "artist": entry["artist"], "debut_year": year,
+                    "debut_source": music_age.cached_artist_debut_source(entry["artist"]),
+                })
+    return render_template(
+        "old_artists.html", active="old_artists", before=before, cutoff=cutoff, old_artists=old_artists
+    )
+
+
+# Remove every checked artist from the old-artists list, synchronously - same _run_locked
+# pattern remove_execute uses below, just looped over more than one artist at a time. Also
+# blacklists every removed artist if the checkbox was ticked, same optional step
+# remove_execute offers for a single artist - the whole point of finding old artists to
+# remove is usually "and stop recommending them", so this closes that loop in one action.
+@app.route("/library/old/remove", methods=["POST"])
+def old_artists_remove():
+    before = request.form.get("before", "").strip()
+    selected = request.form.getlist("artist")
+    if not selected:
+        flash("Nothing selected.")
+        return redirect(url_for("old_artists_page", before=before))
+
+    # Remove every checked artist to Trash, one at a time, tallying the total files moved.
+    def work():
+        return sum(remove_music.remove(artist) for artist in selected)
+
+    removed, err = _run_locked(work)
+    if err:
+        flash(err)
+    else:
+        # Blacklist every removed artist too, if asked, so the recommendation pipeline
+        # never suggests them again (see music_log.add_blacklisted_artist).
+        if request.form.get("blacklist"):
+            for artist in selected:
+                music_log.add_blacklisted_artist(artist)
+        flash(f"Removed {len(selected)} artist(s) ({removed} file(s) total) to Trash."
+              + (" Blacklisted too." if request.form.get("blacklist") else ""))
+    return redirect(url_for("old_artists_page", before=before))
 
 
 # Remove-confirmation page - shows what would move to Trash (plus the artist's
@@ -618,6 +959,54 @@ def gaps_fill():
             fetch_recommendations.main(queries, forced_album=item["album"])
 
     job_id = start_job("gaps_fill", f"Filling {len(items)} album gap(s)", work, return_url=url_for("gaps_page"))
+    return redirect(url_for("job_page", job_id=job_id))
+
+
+# Artist page - just the artist-name search form.
+@app.route("/artist")
+def artist_page():
+    return render_template("artist.html", active="artist")
+
+
+# Kick off a background artist-discography scan and redirect to its status page.
+@app.route("/artist/scan", methods=["POST"])
+def artist_scan():
+    artist = request.form.get("artist", "").strip()
+    if not artist:
+        flash("Enter an artist name.")
+        return redirect(url_for("artist_page"))
+    job_id = start_job(
+        "artist_scan", f"Scanning {artist}'s discography", lambda: _run_artist_scan(artist),
+        return_url=url_for("artist_page"),
+    )
+    return redirect(url_for("job_page", job_id=job_id))
+
+
+# Fetch whatever albums the user checked off on a completed artist scan's results, one album
+# at a time - same forced-album approach gaps_fill uses so nothing splits into Singles.
+@app.route("/artist/fetch", methods=["POST"])
+def artist_fetch():
+    # Look up the scan job the checkboxes refer back to.
+    scan_job = JOBS.get(request.form.get("scan_job_id", ""))
+    if not scan_job or scan_job["kind"] != "artist_scan":
+        abort(404)
+    # Resolve the checked checkbox indices back to their result rows, keeping only ones that
+    # actually have a missing track to fetch (an "already owned" row checked by mistake, or
+    # re-checked with nothing missing, would just re-fetch nothing).
+    selected = {int(i) for i in request.form.getlist("idx")}
+    items = [item for i, item in enumerate(scan_job["result"] or []) if i in selected and item["missing"]]
+    if not items:
+        flash("Nothing selected.")
+        return redirect(url_for("artist_page"))
+
+    # Fetch each selected album's missing tracks, forced onto its catalog album name.
+    def work():
+        for item in items:
+            queries = [f"{item['artist']} - {title}" for title in item["missing"]]
+            print(f"\n=== {item['artist']} / {item['album']} ({len(queries)} tracks) ===")
+            fetch_recommendations.main(queries, forced_album=item["album"])
+
+    job_id = start_job("artist_fetch", f"Fetching {len(items)} album(s)", work, return_url=url_for("artist_page"))
     return redirect(url_for("job_page", job_id=job_id))
 
 
@@ -785,9 +1174,10 @@ def settings_page():
         "LOG_PATH": config.LOG_PATH,
         "AGENT_LOG_PATH": config.AGENT_LOG_PATH,
         "DASHBOARD_PATH": config.DASHBOARD_PATH,
+        "AGE_CACHE_PATH": config.AGE_CACHE_PATH,
     }
     return render_template(
-        "settings.html", active="settings", paths=paths,
+        "settings.html", active="settings", paths=paths, min_artist_year=config.MIN_ARTIST_YEAR,
         navidrome_configured=_navidrome_configured(), claude_available=_claude_available(),
     )
 
@@ -805,6 +1195,21 @@ def settings_change_root():
     with contextlib.redirect_stdout(buf):
         set_music_root.main(new_root)
     flash(buf.getvalue().strip())
+    return redirect(url_for("settings_page"))
+
+
+# Set (or clear, on a blank submit) the music-pipeline recommendation cutoff - same setx
+# mechanism settings_change_root uses above. Read by the music-pipeline skill's Phase 0/1
+# (see SKILL.md) as a soft steer away from recommending artists older than this year;
+# doesn't touch this already-running process's own env until a restart, same as MUSIC_ROOT.
+@app.route("/settings/min-artist-year", methods=["POST"])
+def settings_change_min_artist_year():
+    year = request.form.get("min_artist_year", "").strip()
+    if year and not year.isdigit():
+        flash("Not a year - nothing was saved.")
+        return redirect(url_for("settings_page"))
+    config._setx("MUSIC_MIN_ARTIST_YEAR", year)  # blank clears it - _env() treats "" as unset
+    flash(f"Recommendation cutoff set to {year}." if year else "Recommendation cutoff cleared.")
     return redirect(url_for("settings_page"))
 
 
@@ -850,6 +1255,24 @@ def _selftest():
     # A missing block fails loudly instead of silently returning an empty list.
     try:
         _parse_stage_a_result("no block here")
+        assert False, "expected RuntimeError"
+    except RuntimeError:
+        pass
+
+    # Artist-match result-block parsing pulls the JSON out the same way, ignoring any preamble.
+    text = (
+        "Some preamble reasoning about each entry.\n\n"
+        "===ARTIST_MATCH_RESULT_JSON===\n"
+        '{"matches": [{"collection_id": 111, "match": true}, {"collection_id": 222, "match": false}]}\n'
+        "===END_ARTIST_MATCH_RESULT_JSON==="
+    )
+    result = _parse_artist_match_result(text)
+    assert result["matches"][0] == {"collection_id": 111, "match": True}
+    assert result["matches"][1] == {"collection_id": 222, "match": False}
+
+    # A missing block fails loudly here too, same as the Stage A parser above.
+    try:
+        _parse_artist_match_result("no block here")
         assert False, "expected RuntimeError"
     except RuntimeError:
         pass
