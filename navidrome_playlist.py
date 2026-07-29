@@ -17,6 +17,7 @@
 
 # Import necessary modules
 import json
+import secrets
 import sys
 import urllib.error
 import urllib.parse
@@ -37,7 +38,7 @@ HELP_TEXT = """Create a Navidrome playlist from "Artist - Title" tracks already 
 # every Subsonic call this script makes.
 def _subsonic_params(username, password):
     # Mint a fresh salt for this call's token-auth, per the Subsonic API spec.
-    salt = __import__("secrets").token_hex(6)
+    salt = secrets.token_hex(6)
     return {
         "u": username,
         "t": nd._subsonic_token(password, salt),

@@ -1,2 +1,9 @@
 __pycache__/
 *.pyc
+
+# Generated logs / run artifacts - not source, shouldn't be committed
+*.log
+_fetch_log_*.txt
+
+# Local-only Claude Code settings (permissions, etc.) - personal, not shared config
+.claude/settings.local.json
