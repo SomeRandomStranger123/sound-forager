@@ -77,6 +77,55 @@
   <p class="empty">No candidate tracks came back - see the log above.</p>
   <a class="btn secondary" href="{{ url_for('playlist_page') }}">Back</a>
   {% endif %}
+{% elif job.status == 'done' and job.kind == 'artist_scan' %}
+  {% if job.result %}
+  <form method="post" action="{{ url_for('artist_fetch') }}">
+    <input type="hidden" name="scan_job_id" value="{{ job.id }}">
+    {# Two sections (albums/EPs, then singles), each looping over the FULL job.result list so
+       loop.index0 still lines up with the item's true position - /artist/fetch resolves
+       checked idx values back into that same flat list, not a per-section one. #}
+    {% if job.result|selectattr('kind', 'ne', 'single')|list %}
+    <h2>Albums</h2>
+    <div class="checkline">
+      <input type="checkbox" id="all-albums" checked>
+      <label for="all-albums" style="margin:0">Select/unmark all albums</label>
+    </div>
+    {% for item in job.result %}
+      {% if item.kind != 'single' %}
+      <div class="checkline">
+        <input type="checkbox" name="idx" value="{{ loop.index0 }}" id="art{{ loop.index0 }}" class="idx-albums" {% if item.missing %}checked{% endif %}>
+        <label for="art{{ loop.index0 }}" style="margin:0">
+          {{ item.album }}{% if item.year %} ({{ item.year }}){% endif %}
+          {% if item.owned %}<span class="hint">(already owned)</span>{% else %} - missing {{ item.missing|length }} track(s): {{ item.missing|join(', ') }}{% endif %}
+        </label>
+      </div>
+      {% endif %}
+    {% endfor %}
+    {% endif %}
+    {% if job.result|selectattr('kind', 'eq', 'single')|list %}
+    <h2>Singles</h2>
+    <div class="checkline">
+      <input type="checkbox" id="all-singles" checked>
+      <label for="all-singles" style="margin:0">Select/unmark all singles</label>
+    </div>
+    {% for item in job.result %}
+      {% if item.kind == 'single' %}
+      <div class="checkline">
+        <input type="checkbox" name="idx" value="{{ loop.index0 }}" id="art{{ loop.index0 }}" class="idx-singles" {% if item.missing %}checked{% endif %}>
+        <label for="art{{ loop.index0 }}" style="margin:0">
+          {{ item.album }}{% if item.year %} ({{ item.year }}){% endif %}
+          {% if item.owned %}<span class="hint">(already owned)</span>{% else %} - missing {{ item.missing|length }} track(s): {{ item.missing|join(', ') }}{% endif %}
+        </label>
+      </div>
+      {% endif %}
+    {% endfor %}
+    {% endif %}
+    <button type="submit">Fetch selected</button>
+  </form>
+  {% else %}
+  <p class="empty">No confident discography match found.</p>
+  <a class="btn secondary" href="{{ url_for('artist_page') }}">Back</a>
+  {% endif %}
 {% elif job.status in ('done', 'error') %}
   <a class="btn secondary" href="{{ job.return_url or url_for('home') }}">Back</a>
 {% endif %}
@@ -106,6 +155,22 @@
         location.reload();
       }
     }, 1500);
+  }
+
+  // "Select/unmark all" convenience checkboxes for the artist-scan Albums/Singles sections -
+  // only present when this job's result rendered them, so guard with a null check since this
+  // script block runs for every job kind, not just artist_scan.
+  const allAlbums = document.getElementById('all-albums');
+  if (allAlbums) {
+    allAlbums.addEventListener('change', () => {
+      document.querySelectorAll('.idx-albums').forEach(cb => cb.checked = allAlbums.checked);
+    });
+  }
+  const allSingles = document.getElementById('all-singles');
+  if (allSingles) {
+    allSingles.addEventListener('change', () => {
+      document.querySelectorAll('.idx-singles').forEach(cb => cb.checked = allSingles.checked);
+    });
   }
 </script>
 {% endblock %}

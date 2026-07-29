@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Artist{% endblock %}
+{% block content %}
+<h1>Browse an artist's discography</h1>
+<p class="subtitle">Looks up an artist's full album discography via iTunes and compares it against what you already own, so you can fetch whichever albums are missing.</p>
+
+<form method="post" action="{{ url_for('artist_scan') }}">
+  <label for="artist">Artist name</label>
+  <input type="text" id="artist" name="artist" placeholder="e.g. Waterparks" required>
+  <button type="submit">Scan discography</button>
+</form>
+<p class="hint">This can take a little while - it checks the iTunes catalog for every album, then compares each one against your library.</p>
+{% endblock %}

@@ -126,7 +126,9 @@
   <div class="wrap">
     <a href="{{ url_for('home') }}" {% if active=='home' %}class="active"{% endif %}>Home</a>
     <a href="{{ url_for('library_page') }}" {% if active=='library' %}class="active"{% endif %}>Library</a>
+    <a href="{{ url_for('old_artists_page') }}" {% if active=='old_artists' %}class="active"{% endif %}>Old Artists</a>
     <a href="{{ url_for('recommend_page') }}" {% if active=='recommend' %}class="active"{% endif %}>Get New Music</a>
+    <a href="{{ url_for('artist_page') }}" {% if active=='artist' %}class="active"{% endif %}>Artist</a>
     <a href="{{ url_for('playlist_page') }}" {% if active=='playlist' %}class="active"{% endif %}>Playlist</a>
     <a href="{{ url_for('fetch_page') }}" {% if active=='fetch' %}class="active"{% endif %}>Fetch Tracks</a>
     <a href="{{ url_for('gaps_page') }}" {% if active=='gaps' %}class="active"{% endif %}>Find Gaps</a>

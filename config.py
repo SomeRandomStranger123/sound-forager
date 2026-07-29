@@ -17,6 +17,7 @@
 #     MUSIC_AGENT_LOG_PATH=D:\Music\agent_usage.csv overrides just the agent usage log
 #     MUSIC_DASHBOARD_PATH=D:\Music\dashboard.html  overrides just the dashboard output
 #     MUSIC_BLACKLIST_PATH=D:\Music\blacklist.csv   overrides just the artist blacklist
+#     MUSIC_AGE_CACHE_PATH=D:\Music\age_cache.json  overrides just the artist/album age cache
 #
 # On Windows, a variable set with `setx` only reaches NEW processes - and
 # some long-lived host/shell processes don't get recreated by what looks
@@ -74,3 +75,5 @@ LOG_PATH = _env("MUSIC_LOG_PATH", os.path.join(MUSIC_ROOT, "discovery_log.csv"))
 AGENT_LOG_PATH = _env("MUSIC_AGENT_LOG_PATH", os.path.join(MUSIC_ROOT, "agent_usage.csv"))    # Per-agent token/cost log.
 DASHBOARD_PATH = _env("MUSIC_DASHBOARD_PATH", os.path.join(MUSIC_ROOT, "dashboard.html"))     # Generated dashboard HTML output.
 BLACKLIST_PATH = _env("MUSIC_BLACKLIST_PATH", os.path.join(MUSIC_ROOT, "blacklist.csv"))      # Artists excluded from future recommendations.
+AGE_CACHE_PATH = _env("MUSIC_AGE_CACHE_PATH", os.path.join(MUSIC_ROOT, "age_cache.json"))      # Persistent artist debut year / album release year lookup cache.
+MIN_ARTIST_YEAR = _env("MUSIC_MIN_ARTIST_YEAR", None)  # Optional "don't recommend artists older than this" cutoff for music-pipeline's Phase 1, as a string year or None if unset.
