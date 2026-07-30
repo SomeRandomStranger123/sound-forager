@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Import Playlist{% endblock %}
+{% block content %}
+<h1>Import a Spotify playlist</h1>
+<p class="subtitle">Upload an Exportify CSV export of a Spotify playlist. Checks every track against what's already in the library, fetches whatever's missing, then builds a matching Navidrome playlist in the same order.</p>
+
+<form method="post" action="{{ url_for('import_playlist_check') }}" enctype="multipart/form-data">
+  <label for="csv_file">Exportify CSV</label>
+  <input type="file" id="csv_file" name="csv_file" accept=".csv" required>
+  <div class="hint">Export the playlist with Exportify first, then upload the CSV it gives you here.</div>
+
+  <label for="name">Playlist name</label>
+  <input type="text" id="name" name="name" placeholder="e.g. Our Forever Playlist" required>
+
+  <button type="submit">Check against library</button>
+</form>
+{% endblock %}

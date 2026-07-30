@@ -45,7 +45,7 @@
     background: var(--surface-1);
   }
   nav .wrap { max-width: 900px; padding: 0 24px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-  nav a {
+  nav a, nav summary {
     display: inline-block;
     padding: 14px 12px;
     color: var(--text-secondary);
@@ -53,9 +53,31 @@
     font-size: 14px;
     font-weight: 500;
     border-bottom: 2px solid transparent;
+    cursor: pointer;
+    list-style: none;
   }
-  nav a:hover { color: var(--text-primary); }
-  nav a.active { color: var(--text-primary); border-bottom-color: var(--accent); }
+  nav summary::-webkit-details-marker { display: none; }
+  nav a:hover, nav summary:hover { color: var(--text-primary); }
+  nav a.active, nav summary.active { color: var(--text-primary); border-bottom-color: var(--accent); }
+  /* named dropdown for a group of related pages; <details> gives free open/close + keyboard support with no JS */
+  nav details.nav-menu { position: relative; }
+  nav details.nav-menu summary::after { content: ' \25BE'; font-size: 11px; }
+  nav details.nav-menu[open] summary::after { content: ' \25B4'; }
+  nav .nav-menu-panel {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    min-width: 160px;
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px;
+  }
+  nav .nav-menu-panel a { padding: 8px 10px; border-bottom: none; border-radius: 6px; }
+  nav .nav-menu-panel a.active { background: var(--page); }
   h1 { font-size: 22px; margin: 0 0 4px; }
   h2 { font-size: 15px; margin: 28px 0 12px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.03em; }
   p.subtitle { color: var(--text-secondary); font-size: 14px; margin: 0 0 24px; }
@@ -125,18 +147,51 @@
 <nav>
   <div class="wrap">
     <a href="{{ url_for('home') }}" {% if active=='home' %}class="active"{% endif %}>Home</a>
-    <a href="{{ url_for('library_page') }}" {% if active=='library' %}class="active"{% endif %}>Library</a>
-    <a href="{{ url_for('old_artists_page') }}" {% if active=='old_artists' %}class="active"{% endif %}>Old Artists</a>
-    <a href="{{ url_for('recommend_page') }}" {% if active=='recommend' %}class="active"{% endif %}>Get New Music</a>
-    <a href="{{ url_for('artist_page') }}" {% if active=='artist' %}class="active"{% endif %}>Artist</a>
-    <a href="{{ url_for('playlist_page') }}" {% if active=='playlist' %}class="active"{% endif %}>Playlist</a>
-    <a href="{{ url_for('fetch_page') }}" {% if active=='fetch' %}class="active"{% endif %}>Fetch Tracks</a>
-    <a href="{{ url_for('gaps_page') }}" {% if active=='gaps' %}class="active"{% endif %}>Find Gaps</a>
-    <a href="{{ url_for('undo_page') }}" {% if active=='undo' %}class="active"{% endif %}>Undo</a>
-    <a href="{{ url_for('dashboard_page') }}" {% if active=='dashboard' %}class="active"{% endif %}>Dashboard</a>
-    <a href="{{ url_for('settings_page') }}" {% if active=='settings' %}class="active"{% endif %}>Settings</a>
+    <!-- library: browsing/organizing what's already owned -->
+    <details class="nav-menu" {% if active in ['library','old_artists','playlist'] %}open{% endif %}>
+      <summary {% if active in ['library','old_artists','playlist'] %}class="active"{% endif %}>Library</summary>
+      <div class="nav-menu-panel">
+        <a href="{{ url_for('library_page') }}" {% if active=='library' %}class="active"{% endif %}>Library</a>
+        <a href="{{ url_for('old_artists_page') }}" {% if active=='old_artists' %}class="active"{% endif %}>Artists by Debut Year</a>
+        <a href="{{ url_for('playlist_page') }}" {% if active=='playlist' %}class="active"{% endif %}>Build Playlist</a>
+      </div>
+    </details>
+    <!-- acquire: finding and pulling in new tracks -->
+    <details class="nav-menu" {% if active in ['recommend','fetch','gaps','artist','import_playlist'] %}open{% endif %}>
+      <summary {% if active in ['recommend','fetch','gaps','artist','import_playlist'] %}class="active"{% endif %}>Acquire</summary>
+      <div class="nav-menu-panel">
+        <a href="{{ url_for('recommend_page') }}" {% if active=='recommend' %}class="active"{% endif %}>Recommendations</a>
+        <a href="{{ url_for('fetch_page') }}" {% if active=='fetch' %}class="active"{% endif %}>Fetch Specific Tracks</a>
+        <a href="{{ url_for('artist_page') }}" {% if active=='artist' %}class="active"{% endif %}>Fetch Artist Discography</a>
+        <a href="{{ url_for('gaps_page') }}" {% if active=='gaps' %}class="active"{% endif %}>Find Incomplete Albums</a>
+        <a href="{{ url_for('import_playlist_page') }}" {% if active=='import_playlist' %}class="active"{% endif %}>Import Spotify Playlist</a>
+      </div>
+    </details>
+    <!-- manage: undo mistakes, check stats, configure the app -->
+    <details class="nav-menu" {% if active in ['undo','dashboard','settings'] %}open{% endif %}>
+      <summary {% if active in ['undo','dashboard','settings'] %}class="active"{% endif %}>Manage</summary>
+      <div class="nav-menu-panel">
+        <a href="{{ url_for('undo_page') }}" {% if active=='undo' %}class="active"{% endif %}>Revert Changes</a>
+        <a href="{{ url_for('dashboard_page') }}" {% if active=='dashboard' %}class="active"{% endif %}>Cost Dashboard</a>
+        <a href="{{ url_for('settings_page') }}" {% if active=='settings' %}class="active"{% endif %}>Settings</a>
+      </div>
+    </details>
   </div>
 </nav>
+<!-- keep only one nav dropdown open at a time, and close it on an outside click -->
+<script>
+  (function () {
+    var menus = document.querySelectorAll('nav details.nav-menu');
+    menus.forEach(function (d) {
+      d.addEventListener('toggle', function () {
+        if (d.open) menus.forEach(function (o) { if (o !== d) o.open = false; });
+      });
+    });
+    document.addEventListener('click', function (e) {
+      menus.forEach(function (d) { if (d.open && !d.contains(e.target)) d.open = false; });
+    });
+  })();
+</script>
 <div class="wrap">
   {% with messages = get_flashed_messages() %}
     {% if messages %}

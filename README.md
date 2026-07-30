@@ -193,6 +193,7 @@ recommendation source.
 | `artist_catalog.py` | Looks up an artist's full album discography via the iTunes Search API. Used by `webapp.py`'s Artist page to compare everything an artist has ever released against what's already on disk. |
 | `music_age.py` | Looks up an artist's debut year and an album's release year (MusicBrainz + iTunes Search API), backed by a persistent on-disk cache (`config.AGE_CACHE_PATH`) so the webapp's Library page can show ages without re-querying either API on every load. Used by `webapp.py`'s Library/Old Artists pages. |
 | `navidrome_playlist.py` | Creates a Navidrome playlist from a list of `"Artist - Title"` tracks already in the library, resolving each to a song id via the Subsonic API. Used by the `music-playlist` Claude Code skill; needs the same Navidrome credentials as `navidrome_top.py`. |
+| `import_exportify_playlist.py` | Given an [Exportify](https://exportify.net) CSV export of a Spotify playlist, checks every track against Navidrome, fetches whatever's missing (`fetch_recommendations.py`), waits for the library scan, then builds a Navidrome playlist with the whole CSV in its original order (`navidrome_playlist.py`). Dry run by default - pass `--yes` to actually fetch/create. |
 | `webapp.py` | Local Flask front end over the scripts above - point-and-click fetch/gaps/undo/dashboard/settings/remove, plus a browser-based trigger for the recommendation pipeline. See [Web app](#web-app) below. |
 
 Every script that touches files takes `--selftest` to run its pure-logic
@@ -207,6 +208,7 @@ python remove_music.py --selftest
 python artist_info.py --selftest
 python artist_catalog.py --selftest
 python navidrome_playlist.py --selftest
+python import_exportify_playlist.py --selftest
 python music_age.py --selftest
 python music_log.py --selftest
 python dashboard.py --selftest
@@ -239,6 +241,10 @@ python remove_music.py "Some Artist" --album "Some Album"
 
 # Build a Navidrome playlist from tracks already in the library
 python navidrome_playlist.py "My Playlist" "Artist - Title" "Artist2 - Title2"
+
+# Import a Spotify playlist (Exportify CSV) - fetches whatever's missing, then builds the playlist
+python import_exportify_playlist.py "playlist.csv" "My Playlist"          # dry run
+python import_exportify_playlist.py "playlist.csv" "My Playlist" --yes    # actually do it
 
 # Regenerate the dashboard after a run
 python dashboard.py
@@ -342,6 +348,12 @@ click than remember script names/flags:
   one-line summary after each turn) instead of sitting blank until the whole
   multi-subagent run finishes - a Phase 1 fan-out can genuinely take a few
   minutes, so this is what tells you it's actually working, not stuck.
+- **Import Playlist** - upload an Exportify CSV export of a Spotify playlist
+  and a name; checks every track against Navidrome, shows how many are
+  already owned vs. missing, and on confirmation fetches whatever's missing
+  and builds a Navidrome playlist with the whole thing in its original order
+  (`import_exportify_playlist.py`). Same confirm-before-fetching shape as
+  Find Gaps - nothing downloads until you approve the missing-track list.
 - **Playlist** - the same bridge pattern as Get New Music, but for the
   `music-playlist` skill: give a few seed `"Artist - Title"` tracks and a
   name, one headless `claude` call proposes a similarity-based tracklist from
