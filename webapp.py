@@ -32,6 +32,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -45,6 +46,7 @@ import dashboard
 import fetch_recommendations
 import fill_gaps
 import find_incomplete_albums
+import import_exportify_playlist
 import music_age
 import music_log
 import navidrome_playlist
@@ -917,6 +919,74 @@ def fetch_page():
         )
         return redirect(url_for("job_page", job_id=job_id))
     return render_template("fetch.html", active="fetch")
+
+
+# Import-playlist landing page - just the CSV upload + playlist-name form.
+@app.route("/import-playlist")
+def import_playlist_page():
+    return render_template("import_playlist.html", active="import_playlist")
+
+
+# Save the uploaded Exportify CSV to a throwaway temp path, parse it, and check every track
+# against Navidrome as a background job - same "scan first, confirm before the big fetch" shape
+# as gaps_scan/gaps_fill, since this can kick off a large yt-dlp batch just like that page can.
+@app.route("/import-playlist/check", methods=["POST"])
+def import_playlist_check():
+    name = request.form.get("name", "").strip()
+    upload = request.files.get("csv_file")
+    if not name:
+        flash("Enter a playlist name.")
+        return redirect(url_for("import_playlist_page"))
+    if not upload or not upload.filename:
+        flash("Choose an Exportify CSV file.")
+        return redirect(url_for("import_playlist_page"))
+
+    # Save to a throwaway temp path - the upload's own filename is never trusted for the path.
+    fd, tmp_path = tempfile.mkstemp(suffix=".csv")
+    os.close(fd)
+    upload.save(tmp_path)
+
+    def work():
+        try:
+            queries = import_exportify_playlist.parse_exportify_csv(tmp_path)
+            if not queries:
+                print("No usable tracks found in that CSV.")
+                return {"queries": [], "owned": [], "missing": [], "name": name}
+            owned, missing = import_exportify_playlist.check_library(queries)
+            print(f"{len(queries)} track(s) in the playlist: {len(owned)} already owned, {len(missing)} missing.")
+            if missing:
+                print("\nWould fetch:")
+                for q in missing:
+                    print(f"  {q}")
+            return {"queries": queries, "owned": owned, "missing": missing, "name": name}
+        finally:
+            os.remove(tmp_path)
+
+    job_id = start_job(
+        "import_check", "Checking playlist against the library", work, return_url=url_for("import_playlist_page"),
+    )
+    return redirect(url_for("job_page", job_id=job_id))
+
+
+# Once the check job's counts are confirmed, fetch whatever's missing and build the playlist -
+# same "approve, then a second job does the mutating part" shape as recommend/playlist's stage B.
+@app.route("/import-playlist/fetch", methods=["POST"])
+def import_playlist_fetch():
+    check_job = JOBS.get(request.form.get("check_job_id", ""))
+    if not check_job or check_job["kind"] != "import_check":
+        abort(404)
+    result = check_job["result"] or {}
+    queries, missing, name = result.get("queries") or [], result.get("missing") or [], result.get("name") or "Imported Playlist"
+    if not queries:
+        flash("Nothing to import.")
+        return redirect(url_for("import_playlist_page"))
+
+    job_id = start_job(
+        "import_fetch", f"Importing {name!r} ({len(queries)} track(s))",
+        lambda: import_exportify_playlist.fetch_and_build_playlist(queries, missing, name),
+        return_url=url_for("import_playlist_page"),
+    )
+    return redirect(url_for("job_page", job_id=job_id))
 
 
 # Find-gaps landing page - just the scan form.
