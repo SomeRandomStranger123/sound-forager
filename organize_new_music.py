@@ -215,6 +215,26 @@ def strip_junk_tags(path):
     id3.save(path)
 
 
+# Additive-only: write a freshly-looked-up release year into every track in an album that
+# doesn't already carry a date tag, so it's visible outside the webapp too (a file browser,
+# another player) - never overwrites a date that's already there, whoever set it. Called from
+# music_age.py right after a genuine (non-cached) iTunes lookup, so this never fires for a
+# cache hit or for an AI-recalled year.
+def write_album_year_if_missing(album_path, year):
+    if not os.path.isdir(album_path):
+        return 0
+    written = 0
+    for f in os.listdir(album_path):
+        if not f.lower().endswith(".mp3"):
+            continue
+        tags = read_tags(os.path.join(album_path, f))
+        if not tags.get("date"):
+            tags["date"] = str(year)
+            tags.save()
+            written += 1
+    return written
+
+
 # Append " (1)", " (2)", etc. to a path until it no longer collides with an existing file.
 def unique_path(path):
     base, ext = os.path.splitext(path)
@@ -405,6 +425,29 @@ def _selftest():
     # Check artwork URL upsizing.
     assert _pick_artwork_url({"results": [{"artworkUrl100": "http://a/100x100bb.jpg"}]}) == "http://a/1200x1200bb.jpg"
     assert _pick_artwork_url({"results": []}) is None
+
+    # Check write_album_year_if_missing: fills a genuine gap, never overwrites an existing date,
+    # and only touches .mp3 files.
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        album_dir = os.path.join(tmp, "Some Artist", "Some Album")
+        os.makedirs(album_dir)
+        no_date_path = os.path.join(album_dir, "No Date.mp3")
+        open(no_date_path, "wb").close()
+        ID3().save(no_date_path)
+        has_date_path = os.path.join(album_dir, "Has Date.mp3")
+        open(has_date_path, "wb").close()
+        ID3().save(has_date_path)
+        tags = EasyID3(has_date_path)
+        tags["date"] = "1999"
+        tags.save()
+        not_mp3_path = os.path.join(album_dir, "notes.txt")
+        open(not_mp3_path, "w").close()
+
+        written = write_album_year_if_missing(album_dir, 2020)
+        assert written == 1
+        assert EasyID3(no_date_path)["date"] == ["2020"]
+        assert EasyID3(has_date_path)["date"] == ["1999"]  # untouched - already had one
     print("All self-tests passed.")
 
 

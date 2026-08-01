@@ -16,6 +16,7 @@ from datetime import datetime
 
 import music_log
 from config import DASHBOARD_PATH as OUTPUT_PATH
+from config import LIBRARY_DIR
 
 # Reconfigure stdout to UTF-8 so odd artist/title names print cleanly.
 if hasattr(sys.stdout, "reconfigure"):
@@ -36,12 +37,62 @@ MODEL_COLOR_DARK = {
     "opus": "#199e70",    # Dark-mode variant of the Opus bar color.
 }
 
+# Categorical slot 1 from the dataviz reference palette, reused for the
+# single-series "biggest artists" storage bar chart.
+STORAGE_BAR_COLOR = "#2a78d6"       # Light-mode bar color.
+STORAGE_BAR_COLOR_DARK = "#3987e5"  # Dark-mode bar color.
+
 
 # Escape a value for safe embedding in the generated HTML.
 def _esc(s):
     return (str(s or "")
             .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             .replace('"', "&quot;"))
+
+
+# Format a byte count as a human-readable KB/MB/GB string, 1 decimal place
+# (whole bytes stay unrounded since a fraction of a byte is meaningless).
+def _human_size(num_bytes):
+    size = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+
+
+# Walk LIBRARY_DIR (artist/album/*.mp3 layout, see organize_new_music.py) and
+# total up on-disk mp3 size per artist. Returns (per-artist totals sorted
+# descending by size, overall total bytes, artist count, album count).
+def compute_storage_report():
+    artist_totals = defaultdict(int)
+    total_bytes = 0
+    artist_count = 0
+    album_count = 0
+    if not os.path.isdir(LIBRARY_DIR):
+        return {}, 0, 0, 0
+
+    # Walk every artist folder in the library.
+    for artist in os.listdir(LIBRARY_DIR):
+        artist_path = os.path.join(LIBRARY_DIR, artist)
+        if not os.path.isdir(artist_path):
+            continue
+        artist_count += 1
+        # Walk every album folder for this artist.
+        for album in os.listdir(artist_path):
+            album_path = os.path.join(artist_path, album)
+            if not os.path.isdir(album_path):
+                continue
+            album_count += 1
+            # Sum every mp3's size into both the artist total and the grand total.
+            for name in os.listdir(album_path):
+                if not name.lower().endswith(".mp3"):
+                    continue
+                size = os.path.getsize(os.path.join(album_path, name))
+                artist_totals[artist] += size
+                total_bytes += size
+
+    sorted_totals = dict(sorted(artist_totals.items(), key=lambda kv: -kv[1]))
+    return sorted_totals, total_bytes, artist_count, album_count
 
 
 # Roll the track log and agent usage log up into one summary dict per batch.
@@ -125,6 +176,55 @@ def render_cost_bar_chart(model_totals):
     return "\n".join(rows)
 
 
+# Render the "biggest artists by storage" horizontal bar chart as HTML, capped
+# at the top 10 by size.
+def render_storage_bar_chart(artist_totals):
+    if not artist_totals:
+        return '<p class="empty">No library files found yet.</p>'
+    top = list(artist_totals.items())[:10]
+    # Work out the biggest artist's size, to scale every bar's width against it.
+    max_bytes = top[0][1] or 1
+    rows = []
+    for artist, size in top:
+        pct = max(2, round((size / max_bytes) * 100))
+        rows.append(f"""
+        <div class="bar-row">
+          <div class="bar-row-label">{_esc(artist)}</div>
+          <div class="bar-track">
+            <div class="bar-fill" style="width:{pct}%; --bar-color:{STORAGE_BAR_COLOR}; --bar-color-dark:{STORAGE_BAR_COLOR_DARK};"></div>
+          </div>
+          <div class="bar-row-value">{_human_size(size)}</div>
+        </div>""")
+    return "\n".join(rows)
+
+
+# Render the library growth history table as HTML, newest first, capped at 200 rows.
+def render_growth_table(size_rows):
+    # Show a placeholder message if there's nothing logged yet.
+    if not size_rows:
+        return '<p class="empty">No size history logged yet.</p>'
+    rows = []
+    # Build one table row per snapshot, most recent first, capped at 200.
+    for r in sorted(size_rows, key=lambda r: r["timestamp"], reverse=True)[:200]:
+        rows.append(f"""
+        <tr>
+          <td>{_esc(r['timestamp'])}</td>
+          <td class="num">{_human_size(int(r['total_bytes'] or 0))}</td>
+          <td class="num">{int(r['artist_count'] or 0):,}</td>
+          <td class="num">{int(r['album_count'] or 0):,}</td>
+        </tr>""")
+    return f"""
+    <table>
+      <thead>
+        <tr>
+          <th>Snapshot</th><th class="num">Total size</th><th class="num">Artists</th><th class="num">Albums</th>
+        </tr>
+      </thead>
+      <tbody>{''.join(rows)}</tbody>
+    </table>
+    {f'<p class="empty">Showing 200 most recent of {len(size_rows)} rows.</p>' if len(size_rows) > 200 else ''}"""
+
+
 # Render the full batches table as HTML.
 def render_batches_table(batches):
     # Show a placeholder message if there's nothing logged yet.
@@ -159,6 +259,48 @@ def render_batches_table(batches):
       </thead>
       <tbody>{''.join(rows)}</tbody>
     </table>"""
+
+
+# Roll the exact-cost agent usage rows (music_log.read_agent_usage_rows_exact)
+# up into a per-batch breakdown: each batch's agent invocations in the order
+# they were logged, plus a running cost total for that batch.
+def build_exact_batch_breakdown(exact_rows):
+    # One accumulator dict per batch id, created on first touch.
+    batches = {}
+    # Walk every exact-cost row, appending it to its batch's agent list and running total.
+    for r in exact_rows:
+        b = batches.setdefault(r["batch_id"], {"timestamp": r["timestamp"], "agents": [], "total_cost": 0.0})
+        # Track the earliest timestamp seen for this batch.
+        b["timestamp"] = min(b["timestamp"], r["timestamp"])
+        b["agents"].append({"role": r["agent_role"], "model": r["model"], "cost": r["cost_usd"]})
+        b["total_cost"] += r["cost_usd"]
+    # Return the batches sorted newest-first, same ordering as build_batch_summary.
+    return dict(sorted(batches.items(), key=lambda kv: kv[1]["timestamp"], reverse=True))
+
+
+# Render the exact per-batch agent cost breakdown as HTML - one block per
+# batch, each listing every agent invocation logged for it (role, model, cost).
+def render_exact_breakdown(breakdown):
+    if not breakdown:
+        return '<p class="empty">No exact agent costs logged yet.</p>'
+    blocks = []
+    # Build one card per batch, most recent first (breakdown is already sorted that way).
+    for batch_id, b in breakdown.items():
+        # Build one bullet line per agent invocation logged under this batch.
+        agent_lines = "".join(
+            f'<li>{_esc(a["role"])} <span class="model-tag">({_esc(a["model"])})</span> '
+            f'<span class="agent-cost">${a["cost"]:.4f}</span></li>'
+            for a in b["agents"]
+        )
+        blocks.append(f"""
+        <div class="batch-block">
+          <div class="batch-block-header">
+            <strong>{_esc(batch_id)}</strong>
+            <span class="batch-block-total">${b['total_cost']:.4f} · {len(b['agents'])} agent(s)</span>
+          </div>
+          <ul class="agent-list">{agent_lines}</ul>
+        </div>""")
+    return "\n".join(blocks)
 
 
 # Render the full agent usage detail table as HTML, capped at 200 rows.
@@ -197,13 +339,22 @@ def render_agent_table(agent_rows):
 
 # Build the entire dashboard page as one HTML string.
 def build_html():
-    # Read both logs fresh off disk.
+    # Read every log fresh off disk - track events, the legacy estimated agent
+    # log, and the current exact-cost agent DB.
     track_rows = music_log.read_rows()
     agent_rows = music_log.read_agent_rows()
+    exact_rows = music_log.read_agent_usage_rows_exact()
 
     # Roll the raw rows up into batch/model summaries.
     batches = build_batch_summary(track_rows, agent_rows)
     model_totals = build_model_totals(agent_rows)
+    exact_breakdown = build_exact_batch_breakdown(exact_rows)
+    lifetime_exact_cost = sum(r["cost_usd"] for r in exact_rows)
+
+    # Walk the library on disk for the storage section, and read its growth history.
+    artist_totals, total_storage_bytes, artist_count, album_count = compute_storage_report()
+    size_rows = music_log.read_size_rows()
+    biggest_artist = next(iter(artist_totals), None)
 
     # Compute the top-line totals for the stat tile row.
     total_added = sum(b["added"] for b in batches.values())
@@ -214,12 +365,15 @@ def build_html():
 
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    # Build the four stat tiles as one combined HTML string.
+    # Build the six stat tiles as one combined HTML string.
     stat_tiles = "".join([
         render_stat_tile("Batches", len(batches)),
         render_stat_tile("Tracks added", total_added, f"{total_duplicate} duplicate, {total_failed} failed"),
         render_stat_tile("Total tokens", f"{total_tokens:,}"),
-        render_stat_tile("Est. cost", f"${total_cost:.4f}", "API list pricing, not an actual bill"),
+        render_stat_tile("Est. cost (legacy)", f"${total_cost:.4f}", "old blended-rate guess, frozen 2026-07-31"),
+        render_stat_tile("Lifetime cost (exact)", f"${lifetime_exact_cost:.4f}", f"{len(exact_rows)} agent calls logged"),
+        render_stat_tile("Library size", _human_size(total_storage_bytes), f"{artist_count} artists, {album_count} albums"),
+        render_stat_tile("Biggest artist", biggest_artist or "–", _human_size(artist_totals[biggest_artist]) if biggest_artist else ""),
     ])
 
     # Assemble the full static page - CSS variables for light/dark theming,
@@ -294,6 +448,14 @@ def build_html():
   .table-scroll {{ overflow-x: auto; }}
   .empty {{ color: var(--text-muted); font-size: 13px; }}
   .manual {{ color: var(--text-muted); font-style: italic; }}
+  .batch-block {{ background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 18px; margin-bottom: 12px; }}
+  .batch-block-header {{ display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; margin-bottom: 8px; }}
+  .batch-block-total {{ color: var(--text-secondary); font-variant-numeric: tabular-nums; }}
+  .agent-list {{ list-style: none; margin: 0; padding: 0; font-size: 13px; }}
+  .agent-list li {{ display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--gridline); }}
+  .agent-list li:last-child {{ border-bottom: none; }}
+  .model-tag {{ color: var(--text-muted); }}
+  .agent-cost {{ font-variant-numeric: tabular-nums; white-space: nowrap; }}
   footer {{ margin-top: 40px; font-size: 12px; color: var(--text-muted); line-height: 1.6; }}
 </style>
 </head>
@@ -305,8 +467,23 @@ def build_html():
   <div class="stat-row">{stat_tiles}</div>
 
   <section>
-    <h2>Estimated cost by model</h2>
+    <h2>Agent cost breakdown (exact)</h2>
+    <div class="table-scroll">{render_exact_breakdown(exact_breakdown)}</div>
+  </section>
+
+  <section>
+    <h2>Estimated cost by model (legacy)</h2>
     {render_cost_bar_chart(model_totals)}
+  </section>
+
+  <section>
+    <h2>Biggest artists</h2>
+    {render_storage_bar_chart(artist_totals)}
+  </section>
+
+  <section>
+    <h2>Library growth</h2>
+    <div class="table-scroll">{render_growth_table(size_rows)}</div>
   </section>
 
   <section>
@@ -315,17 +492,19 @@ def build_html():
   </section>
 
   <section>
-    <h2>Agent usage</h2>
+    <h2>Agent usage (legacy estimate)</h2>
     <div class="table-scroll">{render_agent_table(agent_rows)}</div>
   </section>
 
   <footer>
-    Estimated cost uses current Anthropic API list pricing, blended per model
-    assuming an 85/15 input/output token split (the Agent tool reports total
-    tokens only, not a real input/output split - see music_log.py for the
-    exact rates and assumption). This pipeline runs through a Claude Code
-    session, not a metered API key, so this is a relative cost estimate, not
-    an actual bill.
+    "Agent cost breakdown (exact)" above is computed from each agent's own
+    transcript file - its real input/output/cache token counts, priced at
+    current Anthropic API list rates (see log_agent_costs.py for the exact
+    rates and the date they were checked). Everything below it labeled
+    "legacy" is the older blended-rate estimate this replaced, frozen as of
+    2026-07-31 and kept only so old rows aren't lost. Either way, this
+    pipeline runs through a Claude Code session, not a metered API key, so
+    even the exact figures are a relative cost comparison, not an actual bill.
   </footer>
 </div>
 </body>
@@ -339,6 +518,13 @@ def main():
     os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
     with open(OUTPUT_PATH, "w", encoding="utf-8") as f:
         f.write(html)
+
+    # Log one growth snapshot per dashboard regen - not from build_html() itself,
+    # since webapp.py's dashboard_page() route calls that on every page view and
+    # shouldn't spam the history log with one row per visit.
+    _, total_bytes, artist_count, album_count = compute_storage_report()
+    music_log.log_size_snapshot(total_bytes, artist_count, album_count)
+
     print(f"Wrote {OUTPUT_PATH}")
 
 
@@ -368,6 +554,57 @@ def _selftest():
     totals = build_model_totals(agent_rows)
     assert totals["haiku"]["tokens"] == 1000
     assert abs(totals["haiku"]["cost"] - 0.0016) < 1e-9
+
+    # Check the exact-cost batch breakdown groups by batch and totals correctly.
+    exact_rows = [
+        {"batch_id": "b1", "timestamp": "2026-01-01T00:00:00", "agent_role": "owned-taste", "model": "haiku", "cost_usd": 0.02},
+        {"batch_id": "b1", "timestamp": "2026-01-01T00:00:01", "agent_role": "merge-rank", "model": "sonnet", "cost_usd": 0.20},
+        {"batch_id": "b2", "timestamp": "2026-01-02T00:00:00", "agent_role": "block-1", "model": "haiku", "cost_usd": 0.01},
+    ]
+    breakdown = build_exact_batch_breakdown(exact_rows)
+    assert list(breakdown.keys()) == ["b2", "b1"]  # newest batch first
+    assert len(breakdown["b1"]["agents"]) == 2
+    assert abs(breakdown["b1"]["total_cost"] - 0.22) < 1e-9
+    assert abs(breakdown["b2"]["total_cost"] - 0.01) < 1e-9
+
+    # Check the human-readable size formatting at each unit boundary.
+    assert _human_size(500) == "500 B"
+    assert _human_size(2048) == "2.0 KB"
+    assert _human_size(5 * 1024 * 1024) == "5.0 MB"
+    assert _human_size(3 * 1024 * 1024 * 1024) == "3.0 GB"
+
+    # Check compute_storage_report() against a scratch library folder, swapping
+    # LIBRARY_DIR for the duration of the test like remove_music.py's selftest does.
+    import tempfile
+    global LIBRARY_DIR
+    real_library_dir = LIBRARY_DIR
+    with tempfile.TemporaryDirectory() as tmp:
+        LIBRARY_DIR = tmp
+        # Build two artists: one with two albums (3 tracks), one with one album (1 track).
+        os.makedirs(os.path.join(tmp, "Artist A", "Album One"))
+        os.makedirs(os.path.join(tmp, "Artist A", "Album Two"))
+        os.makedirs(os.path.join(tmp, "Artist B", "Singles"))
+        with open(os.path.join(tmp, "Artist A", "Album One", "Track 1.mp3"), "wb") as f:
+            f.write(b"x" * 100)
+        with open(os.path.join(tmp, "Artist A", "Album Two", "Track 2.mp3"), "wb") as f:
+            f.write(b"x" * 200)
+        with open(os.path.join(tmp, "Artist B", "Singles", "Track 3.mp3"), "wb") as f:
+            f.write(b"x" * 50)
+        # A non-mp3 file in the mix should be ignored.
+        with open(os.path.join(tmp, "Artist A", "Album One", "cover.jpg"), "wb") as f:
+            f.write(b"x" * 999)
+
+        artist_totals, total_bytes, artist_count, album_count = compute_storage_report()
+        assert artist_totals == {"Artist A": 300, "Artist B": 50}  # sorted descending by size
+        assert total_bytes == 350
+        assert artist_count == 2
+        assert album_count == 3
+
+        # An empty/missing library directory returns all zeros, not an error.
+        empty_dir = os.path.join(tmp, "does-not-exist")
+        LIBRARY_DIR = empty_dir
+        assert compute_storage_report() == ({}, 0, 0, 0)
+    LIBRARY_DIR = real_library_dir
 
     print("All self-tests passed.")
 

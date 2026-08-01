@@ -6,6 +6,13 @@
 # recommendation subagents context without them re-deriving it themselves.
 #
 #     python library_summary.py
+#
+# Pass --artists-only to print just artist names, one per line, with no
+# album detail - most music-pipeline Phase 1 agents only need to know which
+# artists are already owned (to avoid recommending them again), not the full
+# discography. Only the wildcard-deep-cuts agent needs album names, since its
+# whole job is picking deep cuts from an owned artist's back catalog - every
+# other agent embedding the full dump was paying for detail it never used.
 
 # Import necessary modules
 import os
@@ -37,6 +44,16 @@ def library_summary():
     return "\n".join(lines)
 
 
+# Just the artist names, one per line, alphabetically - a much smaller stand-in
+# for library_summary() when a caller only needs to check "is this artist
+# already owned", not the full discography.
+def library_artists_only():
+    return "\n".join(
+        artist for artist in sorted(os.listdir(LIBRARY_DIR))
+        if os.path.isdir(os.path.join(LIBRARY_DIR, artist))
+    )
+
+
 # Entry point - print the summary to stdout.
 if __name__ == "__main__":
-    print(library_summary())
+    print(library_artists_only() if "--artists-only" in sys.argv else library_summary())

@@ -40,14 +40,15 @@ import uuid
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, url_for
 
 import artist_catalog
-import artist_info
 import config
 import dashboard
 import fetch_recommendations
 import fill_gaps
 import find_incomplete_albums
 import import_exportify_playlist
+import library_integrity_check
 import music_age
+import music_genre
 import music_log
 import navidrome_playlist
 import organize_new_music
@@ -444,7 +445,7 @@ def _parse_playlist_result(text):
 # for the actual fan-out/merge instructions this just points at. `missing` is a list of
 # (artist, album_or_None) pairs from music_age.missing_entries - album_or_None is None for
 # an artist-level item, an album name for an album-level one. `batch_id` is only used for the
-# agent-usage log (see music_log.log_agent_usage) - it has nothing to do with a fetch/undo batch.
+# exact-cost agent log (see log_agent_costs.py) - it has nothing to do with a fetch/undo batch.
 def _build_age_lookup_prompt(batch_id, missing):
     lines = [
         'Follow the music-age-lookup skill for this project '
@@ -730,12 +731,15 @@ def _list_library_artists():
 # Library page - same artist/album walk as _list_library_artists, decorated with whatever
 # debut/release years are already in music_age.py's persistent cache, plus which source
 # produced each one ("api" = MusicBrainz/iTunes, "ai" = a Claude subagent's recollection -
-# see the three refresh routes below) so the template can flag an AI-sourced year as an
-# unverified estimate. Cache-only lookups - a normal page load must stay fast, so nothing
-# here ever calls MusicBrainz/iTunes/claude live; anything not yet cached renders as unknown.
+# see the refresh routes below) so the template can flag an AI-sourced year as an unverified
+# estimate. Cache-only lookups for years - a normal page load must stay fast, so nothing here
+# ever calls MusicBrainz/iTunes/claude live; anything not yet cached renders as unknown. Genre
+# is different: it already lives on the track files themselves (see music_genre.py's
+# docstring), so that one IS read live here - a local disk read per artist, no network.
 @app.route("/library")
 def library_page():
     artists = []
+    genres = set()
     for entry in _list_library_artists():
         debut_year = music_age.cached_artist_debut_year(entry["artist"])
         albums = [
@@ -746,25 +750,34 @@ def library_page():
             }
             for album in entry["albums"]
         ]
+        genre = music_genre.read_artist_genre(os.path.join(config.LIBRARY_DIR, entry["artist"]))
+        genres.add(genre or "Unknown")
         artists.append({
             "artist": entry["artist"],
             "albums": albums,
             "debut_year": debut_year,
             "debut_source": music_age.cached_artist_debut_source(entry["artist"]),
             "age": music_age.year_to_age(debut_year),
+            "genre": genre,
         })
-    return render_template("library.html", active="library", artists=artists)
+    return render_template("library.html", active="library", artists=artists, genres=sorted(genres))
 
 
 # Kick off a background job that walks the whole library and populates music_age.py's
 # persistent cache via MusicBrainz for whatever artist debut year isn't already known - can
 # take minutes purely from the rate-limit sleeps, so this always runs as a job, never inline.
+# The "upgrade_ai" form field ("grab it all") also re-looks-up any entry that's currently an AI
+# guess, replacing it with a verified MusicBrainz answer - a genuinely-verified entry is still
+# never touched either way.
 @app.route("/library/refresh-ages/musicbrainz", methods=["POST"])
 def library_refresh_ages_musicbrainz():
+    upgrade_ai = bool(request.form.get("upgrade_ai"))
     artist_albums = [(e["artist"], e["albums"]) for e in _list_library_artists()]
+    what = "debut years (incl. upgrading AI guesses)" if upgrade_ai else "debut years"
     job_id = start_job(
-        "library_refresh_ages", f"Looking up debut years for {len(artist_albums)} artist(s) via MusicBrainz",
-        lambda: music_age.populate_cache(artist_albums, kinds=("artists",)), return_url=url_for("library_page"),
+        "library_refresh_ages", f"Looking up {what} for {len(artist_albums)} artist(s) via MusicBrainz",
+        lambda: music_age.populate_cache(artist_albums, kinds=("artists",), upgrade_ai=upgrade_ai),
+        return_url=url_for("library_page"),
     )
     return redirect(url_for("job_page", job_id=job_id))
 
@@ -774,13 +787,38 @@ def library_refresh_ages_musicbrainz():
 # far-more-numerous album lookups can be run independently of the artist ones.
 @app.route("/library/refresh-ages/itunes", methods=["POST"])
 def library_refresh_ages_itunes():
+    upgrade_ai = bool(request.form.get("upgrade_ai"))
     artist_albums = [(e["artist"], e["albums"]) for e in _list_library_artists()]
     album_count = sum(len(albums) for _artist, albums in artist_albums)
+    what = "release years (incl. upgrading AI guesses)" if upgrade_ai else "release years"
     job_id = start_job(
-        "library_refresh_ages", f"Looking up release years for {album_count} album(s) via iTunes",
-        lambda: music_age.populate_cache(artist_albums, kinds=("albums",)), return_url=url_for("library_page"),
+        "library_refresh_ages", f"Looking up {what} for {album_count} album(s) via iTunes",
+        lambda: music_age.populate_cache(artist_albums, kinds=("albums",), upgrade_ai=upgrade_ai),
+        return_url=url_for("library_page"),
     )
     return redirect(url_for("job_page", job_id=job_id))
+
+
+# Remove one artist's cached debut year, whatever produced it (MusicBrainz or an AI guess),
+# turning it back into a genuine gap - for when a cached answer looks wrong and you want the
+# next refresh (possibly via a different source than the one that wrote it) to redo it. Cheap
+# in-process dict removal, no rate limit involved, so this runs inline rather than as a job.
+@app.route("/library/clear-age/artist", methods=["POST"])
+def library_clear_artist_age():
+    artist = request.form.get("artist", "").strip()
+    if artist:
+        music_age.clear_artist_entry(artist)
+    return redirect(url_for("library_page"))
+
+
+# Same idea as library_clear_artist_age, for one album's cached release year.
+@app.route("/library/clear-age/album", methods=["POST"])
+def library_clear_album_age():
+    artist = request.form.get("artist", "").strip()
+    album = request.form.get("album", "").strip()
+    if artist and album:
+        music_age.clear_album_entry(artist, album)
+    return redirect(url_for("library_page"))
 
 
 # Third path: instead of querying MusicBrainz/iTunes (rate-limited to ~1 request every 1-3
@@ -797,6 +835,34 @@ def library_refresh_ages_ai():
     job_id = start_job(
         "library_refresh_ages", f"Asking Claude for {len(missing)} missing year(s)",
         lambda: _run_age_lookup_ai(missing), return_url=url_for("library_page"),
+    )
+    return redirect(url_for("job_page", job_id=job_id))
+
+
+# Kick off a background job that fills in missing genre tags via iTunes (see music_genre.py) -
+# only for artists whose representative track has no genre at all yet; writes straight onto
+# the track files, additive-only, so this always runs as a job (rate-limit sleeps), never
+# inline in a page request.
+@app.route("/library/refresh-genres", methods=["POST"])
+def library_refresh_genres():
+    artist_paths = [(e["artist"], os.path.join(config.LIBRARY_DIR, e["artist"])) for e in _list_library_artists()]
+    job_id = start_job(
+        "library_refresh_genres", f"Looking up genres for {len(artist_paths)} artist(s) via iTunes",
+        lambda: music_genre.backfill_missing_genres(artist_paths), return_url=url_for("library_page"),
+    )
+    return redirect(url_for("job_page", job_id=job_id))
+
+
+# Kick off a background job that walks the whole library checking for damaged files already on
+# disk (zero-byte/corrupt, missing cover art, malformed/missing tags) - read-only, same as the
+# age-refresh jobs above, so this always runs as a job rather than blocking the request. No
+# job.html branch needed: library_integrity_check.scan() already prints everything worth
+# showing, and the job log renders that as-is.
+@app.route("/library/check-integrity", methods=["POST"])
+def library_check_integrity():
+    job_id = start_job(
+        "library_integrity_check", "Checking library for damaged files",
+        library_integrity_check.scan, return_url=url_for("library_page"),
     )
     return redirect(url_for("job_page", job_id=job_id))
 
@@ -822,83 +888,118 @@ def old_artists_page():
     )
 
 
-# Remove every checked artist from the old-artists list, synchronously - same _run_locked
-# pattern remove_execute uses below, just looped over more than one artist at a time. Also
-# blacklists every removed artist if the checkbox was ticked, same optional step
-# remove_execute offers for a single artist - the whole point of finding old artists to
-# remove is usually "and stop recommending them", so this closes that loop in one action.
-@app.route("/library/old/remove", methods=["POST"])
-def old_artists_remove():
-    before = request.form.get("before", "").strip()
-    selected = request.form.getlist("artist")
-    if not selected:
-        flash("Nothing selected.")
-        return redirect(url_for("old_artists_page", before=before))
-
-    # Remove every checked artist to Trash, one at a time, tallying the total files moved.
-    def work():
-        return sum(remove_music.remove(artist) for artist in selected)
-
-    removed, err = _run_locked(work)
-    if err:
-        flash(err)
-    else:
-        # Blacklist every removed artist too, if asked, so the recommendation pipeline
-        # never suggests them again (see music_log.add_blacklisted_artist).
-        if request.form.get("blacklist"):
-            for artist in selected:
-                music_log.add_blacklisted_artist(artist)
-        flash(f"Removed {len(selected)} artist(s) ({removed} file(s) total) to Trash."
-              + (" Blacklisted too." if request.form.get("blacklist") else ""))
-    return redirect(url_for("old_artists_page", before=before))
+# Joins artist/album/track into one checkbox value on the Remove tab's browse/confirm forms -
+# local artist/album/track names are never expected to contain this exact sequence, and even if
+# one did, the worst case is a mis-resolved selection on a local single-user tool, not a security
+# issue (everything still resolves through remove_music's own on-disk, case-insensitive lookup).
+_REMOVE_SEP = "::"
 
 
-# Remove-confirmation page - shows what would move to Trash (plus the artist's
-# debut year, if MusicBrainz has one) before anything actually happens. Read-only,
-# no RUN_LOCK needed - the mutating step is remove_execute below.
-@app.route("/library/remove")
+# Parse the three checkbox groups the Remove tab's browse page (and its own confirm page, via
+# hidden fields re-submitting the same selection) post back - into a flat list of plain dicts,
+# each `{"kind": "artist"|"album"|"track", "artist": ..., "album": ..., "track": ...}` (album/track
+# keys only present when relevant). Shared by remove_confirm and remove_execute below so both
+# stages agree on exactly what a submitted selection means.
+def _parse_remove_selections(form):
+    selections = []
+    # Every fully-checked artist - the whole artist's files, not scoped to one album/track.
+    for artist in form.getlist("artist"):
+        selections.append({"kind": "artist", "artist": artist})
+    # Every checked whole album (or Singles) - split the composite value back into artist/album.
+    for val in form.getlist("album"):
+        artist, album = val.split(_REMOVE_SEP, 1)
+        selections.append({"kind": "album", "artist": artist, "album": album})
+    # Every checked individual track - split the composite value back into artist/album/track.
+    for val in form.getlist("track"):
+        artist, album, track = val.split(_REMOVE_SEP, 2)
+        selections.append({"kind": "track", "artist": artist, "album": album, "track": track})
+    return selections
+
+
+# Remove tab - browse every owned artist, drill into an album (or Singles) to see individual
+# tracks, and check any mix of artists/albums/tracks to remove in one batch. Replaces the old
+# scattered per-artist/per-album Library links and Old Artists' bulk-remove form - this is the
+# only place removal happens now. Reads every track's ID3 title via remove_music.list_tracks(),
+# same cost the Artist/Old Artists pages already accept for a full-library walk, so this can take
+# a moment to load on a large library, but stays synchronous (no job) since it's just reads.
+@app.route("/remove")
+def remove_page():
+    artists = []
+    # Walk every owned artist, building its album list (each with tracks) plus its Singles tracks.
+    for entry in _list_library_artists():
+        albums = [
+            {"name": album, "tracks": remove_music.list_tracks(entry["artist"], album)}
+            for album in entry["albums"]
+        ]
+        artists.append({
+            "artist": entry["artist"],
+            "albums": albums,
+            "singles": remove_music.list_tracks(entry["artist"], organize_new_music.SINGLES_ALBUM),
+        })
+    return render_template("remove.html", active="remove", artists=artists, sep=_REMOVE_SEP)
+
+
+# Remove-confirmation page - resolves every checked artist/album/track down to the actual file
+# paths that would move to Trash, deduping so an overlapping selection (e.g. a whole artist AND
+# one of their individual tracks) doesn't double-count, and shows the result before anything
+# actually happens. Read-only, no RUN_LOCK needed - the mutating step is remove_execute below.
+@app.route("/remove/confirm", methods=["POST"])
 def remove_confirm():
-    # Pull the artist (required) and optional album out of the query string.
-    artist = request.args.get("artist", "").strip()
-    album = request.args.get("album", "").strip() or None
-    if not artist:
-        abort(404)
-    # Look up what would move to Trash and the artist's debut year for the confirmation page.
-    matches = remove_music.find_matches(artist, album)
-    year = artist_info.get_artist_start_year(artist)
+    selections = _parse_remove_selections(request.form)
+    if not selections:
+        flash("Nothing selected.")
+        return redirect(url_for("remove_page"))
+
+    # Resolve every selection to its real file paths, deduping by path.
+    seen = set()
+    matches = []
+    for sel in selections:
+        for path in remove_music.find_matches(sel["artist"], sel.get("album"), sel.get("track")):
+            if path not in seen:
+                seen.add(path)
+                matches.append(path)
+
+    # Only a whole-artist selection makes the "stop recommending" checkbox meaningful.
+    whole_artists = sorted({s["artist"] for s in selections if s["kind"] == "artist"})
+
     return render_template(
-        "remove_confirm.html", active="library",
-        artist=artist, album=album, matches=matches,
-        target=f"{artist} - {album}" if album else artist,
-        era=f"Active since {year}" if year else "Debut year unknown",
+        "remove_confirm.html", active="remove", sep=_REMOVE_SEP,
+        selections=selections, matches=matches, whole_artists=whole_artists,
     )
 
 
-# Actually move the matched files to Trash (and optionally blacklist the artist),
-# synchronously - same as /undo/<batch_id>, just a few file moves, no job/status
-# page needed.
-@app.route("/library/remove/execute", methods=["POST"])
+# Actually move every resolved file to Trash under one shared batch id (so undo_batch.py can
+# revert the whole multi-item submission as one batch), and blacklist every whole-artist
+# selection too if the checkbox was ticked - synchronously, same as the old single-target
+# remove_execute, just looped over a mixed batch of artist/album/track selections instead of one.
+@app.route("/remove/execute", methods=["POST"])
 def remove_execute():
-    artist = request.form.get("artist", "").strip()
-    album = request.form.get("album", "").strip() or None
-    if not artist:
-        abort(404)
+    selections = _parse_remove_selections(request.form)
+    if not selections:
+        flash("Nothing selected.")
+        return redirect(url_for("remove_page"))
+    # Only a whole-artist selection gets blacklisted below - not one of their albums/tracks.
+    whole_artists = sorted({s["artist"] for s in selections if s["kind"] == "artist"})
 
-    # Move the matched files to Trash, then blacklist the artist too if the checkbox was ticked.
+    # Remove every selection under one shared batch id, then blacklist whole-artist selections.
     def work():
-        removed = remove_music.remove(artist, album)
+        batch_id = music_log.new_batch_id()
+        removed = sum(
+            remove_music.remove(sel["artist"], sel.get("album"), sel.get("track"), batch_id=batch_id)
+            for sel in selections
+        )
         if request.form.get("blacklist"):
-            music_log.add_blacklisted_artist(artist)
+            for artist in whole_artists:
+                music_log.add_blacklisted_artist(artist)
         return removed
 
     removed, err = _run_locked(work)
     if err:
         flash(err)
     else:
-        target = f"{artist} - {album}" if album else artist
-        blacklisted_note = " Blacklisted from future recommendations." if request.form.get("blacklist") else ""
-        flash(f"Removed {removed} file(s) for {target} to Trash.{blacklisted_note}")
-    return redirect(url_for("library_page"))
+        blacklisted_note = f" Blacklisted {len(whole_artists)} artist(s)." if request.form.get("blacklist") and whole_artists else ""
+        flash(f"Removed {removed} file(s) to Trash.{blacklisted_note}")
+    return redirect(url_for("remove_page"))
 
 
 # Fetch-tracks page - GET shows the form, POST kicks off a background fetch+organize job.
@@ -1202,7 +1303,160 @@ def playlist_page():
         )
         JOBS[job_id]["playlist_name"] = name  # remembered for the approve step below
         return redirect(url_for("job_page", job_id=job_id))
-    return render_template("playlist.html", active="playlist", claude_available=_claude_available())
+
+    # Fetch the genre list for the "By options" tab's dropdown - gracefully empty (with a hint
+    # in the template) if Navidrome isn't configured or unreachable, never crash the page over it.
+    nd_configured = _navidrome_configured()
+    genres, genre_error = [], None
+    if nd_configured:
+        try:
+            genres, lock_err = _run_locked(navidrome_playlist.list_genres)
+            genre_error = lock_err
+        except RuntimeError as e:
+            genre_error = str(e)
+    else:
+        genre_error = "Navidrome isn't configured - run set_navidrome_credentials.py first."
+
+    return render_template(
+        "playlist.html", active="playlist", claude_available=_claude_available(),
+        navidrome_configured=nd_configured, genres=genres or [], genre_error=genre_error,
+    )
+
+
+# Preview the tracklist a "By options" request would produce - purely mechanical (getRandomSongs),
+# nothing is created in Navidrome until the user confirms on the next page.
+@app.route("/playlist/options/preview", methods=["POST"])
+def playlist_options_preview():
+    if not _navidrome_configured():
+        flash("Navidrome isn't configured - run set_navidrome_credentials.py first.")
+        return redirect(url_for("playlist_page"))
+
+    # Pull the criteria from the form, falling back to sane defaults for anything blank/invalid
+    # rather than erroring out over it.
+    name = request.form.get("name", "").strip() or "New Playlist"
+    genre = request.form.get("genre", "").strip() or None
+    from_year_raw = request.form.get("from_year", "").strip()
+    to_year_raw = request.form.get("to_year", "").strip()
+    count_raw = request.form.get("count", "").strip()
+    from_year = int(from_year_raw) if from_year_raw.isdigit() else None
+    to_year = int(to_year_raw) if to_year_raw.isdigit() else None
+    count = int(count_raw) if count_raw.isdigit() else 25
+
+    try:
+        songs, lock_err = _run_locked(lambda: navidrome_playlist.preview_options_tracks(genre, from_year, to_year, count))
+    except RuntimeError as e:
+        flash(str(e))
+        return redirect(url_for("playlist_page"))
+    if lock_err:
+        flash(lock_err)
+        return redirect(url_for("playlist_page"))
+
+    # Build the preview rows - album (year) as the extra info column, matching what a listener
+    # would actually recognize a track by.
+    tracks = [
+        {
+            "id": s.get("id"), "artist": s.get("artist", ""), "title": s.get("title", ""),
+            "info": f"{s.get('album', '')} ({s.get('year')})" if s.get("year") else s.get("album", ""),
+        }
+        for s in songs
+    ]
+    if not tracks:
+        flash("No tracks matched those criteria - try a wider genre or year range.")
+        return redirect(url_for("playlist_page"))
+    return render_template("playlist_confirm.html", active="playlist", name=name, tracks=tracks, skipped=[])
+
+
+# Preview the tracklist a "Create your own" request would produce - resolves each typed
+# "Artist - Title" line against the library (same syntax/resolution as the seed-track flow), but
+# with zero AI judgment. Nothing is created in Navidrome until the user confirms on the next page.
+@app.route("/playlist/manual/preview", methods=["POST"])
+def playlist_manual_preview():
+    if not _navidrome_configured():
+        flash("Navidrome isn't configured - run set_navidrome_credentials.py first.")
+        return redirect(url_for("playlist_page"))
+
+    name = request.form.get("name", "").strip() or "New Playlist"
+    queries = [q.strip() for q in request.form.get("tracks", "").splitlines() if q.strip()]
+    if not queries:
+        flash('Enter at least one "Artist - Title" line.')
+        return redirect(url_for("playlist_page"))
+
+    try:
+        result, lock_err = _run_locked(lambda: navidrome_playlist.preview_manual_tracks(queries))
+    except RuntimeError as e:
+        flash(str(e))
+        return redirect(url_for("playlist_page"))
+    if lock_err:
+        flash(lock_err)
+        return redirect(url_for("playlist_page"))
+
+    resolved, skipped = result
+    tracks = [{"id": t["id"], "artist": t["artist"], "title": t["title"], "info": ""} for t in resolved]
+    if not tracks:
+        flash("None of those tracks were found in the library.")
+        return redirect(url_for("playlist_page"))
+    return render_template("playlist_confirm.html", active="playlist", name=name, tracks=tracks, skipped=skipped)
+
+
+# Create the actual Navidrome playlist from whichever confirmed track ids stayed checked - the
+# shared final step for both the options-based and manual builders, same "purely mechanical, no
+# AI" shape as the seed-track flow's own Stage B (_run_playlist_create).
+@app.route("/playlist/create", methods=["POST"])
+def playlist_create():
+    name = request.form.get("name", "").strip() or "New Playlist"
+    song_ids = request.form.getlist("song_id")
+    if not song_ids:
+        flash("Nothing selected.")
+        return redirect(url_for("playlist_page"))
+
+    try:
+        _, lock_err = _run_locked(lambda: navidrome_playlist.create_playlist_from_ids(name, song_ids))
+    except RuntimeError as e:
+        flash(str(e))
+        return redirect(url_for("playlist_page"))
+    if lock_err:
+        flash(lock_err)
+        return redirect(url_for("playlist_page"))
+
+    flash(f"Created playlist {name!r} with {len(song_ids)} track(s).")
+    return redirect(url_for("playlist_page"))
+
+
+# Playlist management page - lists every playlist currently on the Navidrome server, not just
+# ones this app created (Navidrome has no concept of that distinction).
+@app.route("/playlist/manage")
+def playlist_manage_page():
+    nd_configured = _navidrome_configured()
+    if not nd_configured:
+        return render_template(
+            "playlist_manage.html", active="playlist_manage",
+            navidrome_configured=False, playlists=[], error=None,
+        )
+
+    try:
+        playlists, lock_err = _run_locked(navidrome_playlist.list_playlists)
+    except RuntimeError as e:
+        return render_template(
+            "playlist_manage.html", active="playlist_manage",
+            navidrome_configured=True, playlists=[], error=str(e),
+        )
+    return render_template(
+        "playlist_manage.html", active="playlist_manage",
+        navidrome_configured=True, playlists=playlists or [], error=lock_err,
+    )
+
+
+# Delete one playlist from the Navidrome server - irreversible on Navidrome's side, gated by a
+# JS confirm() in the template (same pattern remove_confirm/undo use for destructive actions).
+@app.route("/playlist/manage/delete/<playlist_id>", methods=["POST"])
+def playlist_delete(playlist_id):
+    try:
+        _, lock_err = _run_locked(lambda: navidrome_playlist.remove_playlist(playlist_id))
+    except RuntimeError as e:
+        flash(str(e))
+        return redirect(url_for("playlist_manage_page"))
+    flash(lock_err or "Playlist deleted.")
+    return redirect(url_for("playlist_manage_page"))
 
 
 # Approve a playlist Stage A result and create the actual Navidrome playlist from whichever
@@ -1243,11 +1497,13 @@ def settings_page():
         "TRASH_DIR": config.TRASH_DIR,
         "LOG_PATH": config.LOG_PATH,
         "AGENT_LOG_PATH": config.AGENT_LOG_PATH,
+        "AGENT_DB_PATH": config.AGENT_DB_PATH,
         "DASHBOARD_PATH": config.DASHBOARD_PATH,
         "AGE_CACHE_PATH": config.AGE_CACHE_PATH,
     }
     return render_template(
         "settings.html", active="settings", paths=paths, min_artist_year=config.MIN_ARTIST_YEAR,
+        cost_budget=config.MUSIC_COST_BUDGET,
         navidrome_configured=_navidrome_configured(), claude_available=_claude_available(),
     )
 
@@ -1280,6 +1536,25 @@ def settings_change_min_artist_year():
         return redirect(url_for("settings_page"))
     config._setx("MUSIC_MIN_ARTIST_YEAR", year)  # blank clears it - _env() treats "" as unset
     flash(f"Recommendation cutoff set to {year}." if year else "Recommendation cutoff cleared.")
+    return redirect(url_for("settings_page"))
+
+
+# Set (or clear, on a blank submit) the music-pipeline's soft daily dollar budget - same
+# setx mechanism as the two routes above. Read by the music-pipeline/music-age-lookup skills'
+# Phase 0 (see SKILL.md) against music_log.cost_used_since(); doesn't touch this already-running
+# process's own env until a restart, same as MUSIC_ROOT/the cutoff year above.
+@app.route("/settings/cost-budget", methods=["POST"])
+def settings_change_cost_budget():
+    amount = request.form.get("cost_budget", "").strip()
+    if amount:
+        try:
+            if float(amount) < 0:
+                raise ValueError
+        except ValueError:
+            flash("Not a dollar amount - nothing was saved.")
+            return redirect(url_for("settings_page"))
+    config._setx("MUSIC_COST_BUDGET", amount)  # blank clears it - _env() treats "" as unset
+    flash(f"Daily cost budget set to ${amount}." if amount else "Daily cost budget cleared.")
     return redirect(url_for("settings_page"))
 
 

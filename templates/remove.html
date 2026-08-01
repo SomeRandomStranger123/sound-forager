@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Remove{% endblock %}
+{% block content %}
+<h1>Remove</h1>
+<p class="subtitle">Browse artist &rarr; album (or Singles) &rarr; track, check any mix of
+  artists/albums/tracks, and remove them all in one confirm step. Nothing is ever deleted
+  outright - everything moves to Trash and can be undone like any other batch.</p>
+
+<input type="text" id="filter" placeholder="Filter by artist or album..." autofocus>
+
+<form method="post" action="{{ url_for('remove_confirm') }}">
+  <div class="remove-tree" id="tree" style="margin-top:16px">
+    {% for a in artists %}
+    <details data-search="{{ (a.artist ~ ' ' ~ a.albums|map(attribute='name')|join(' '))|lower }}">
+      <summary>
+        <input type="checkbox" name="artist" value="{{ a.artist }}" onclick="event.stopPropagation()">
+        {{ a.artist }}
+      </summary>
+      <div class="remove-panel">
+        {% for album in a.albums %}
+        <details>
+          <summary>
+            <input type="checkbox" name="album" value="{{ a.artist }}{{ sep }}{{ album.name }}" onclick="event.stopPropagation()">
+            {{ album.name }}
+          </summary>
+          <div class="remove-panel">
+            {% for t in album.tracks %}
+            <label class="checkline">
+              <input type="checkbox" name="track" value="{{ a.artist }}{{ sep }}{{ album.name }}{{ sep }}{{ t.filename }}">
+              {{ t.title }}
+            </label>
+            {% endfor %}
+          </div>
+        </details>
+        {% endfor %}
+        {% if a.singles %}
+        <details>
+          <summary>
+            <input type="checkbox" name="album" value="{{ a.artist }}{{ sep }}Singles" onclick="event.stopPropagation()">
+            Singles
+          </summary>
+          <div class="remove-panel">
+            {% for t in a.singles %}
+            <label class="checkline">
+              <input type="checkbox" name="track" value="{{ a.artist }}{{ sep }}Singles{{ sep }}{{ t.filename }}">
+              {{ t.title }}
+            </label>
+            {% endfor %}
+          </div>
+        </details>
+        {% endif %}
+      </div>
+    </details>
+    {% else %}
+    <p class="empty">No artists in the library yet.</p>
+    {% endfor %}
+  </div>
+
+  {% if artists %}
+  <button type="submit">Review selected</button>
+  {% endif %}
+</form>
+
+<script>
+  // Client-side artist/album filter - same pattern as the Library page's, just hiding
+  // top-level artist <details> blocks instead of table rows.
+  const filterBox = document.getElementById('filter');
+  const rows = document.querySelectorAll('#tree > details[data-search]');
+  filterBox.addEventListener('input', () => {
+    const q = filterBox.value.trim().toLowerCase();
+    rows.forEach(r => { r.style.display = r.dataset.search.includes(q) ? '' : 'none'; });
+  });
+</script>
+{% endblock %}

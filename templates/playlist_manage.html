@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Manage Playlists{% endblock %}
+{% block content %}
+<h1>Manage playlists</h1>
+<p class="subtitle">Every playlist currently on the Navidrome server - not just ones built here, Navidrome has no concept of that distinction.</p>
+
+{% if not navidrome_configured %}
+<div class="card" style="border-color:var(--danger)">
+  <strong>Navidrome isn't configured.</strong>
+  <p>Run <code>set_navidrome_credentials.py</code> first, then reload this page.</p>
+</div>
+{% elif error %}
+<div class="card" style="border-color:var(--danger)">
+  <strong>Couldn't reach Navidrome.</strong>
+  <p>{{ error }}</p>
+</div>
+{% else %}
+<div class="table-scroll">
+<table>
+  <thead><tr><th>Name</th><th>Tracks</th><th></th></tr></thead>
+  <tbody>
+    {% for p in playlists %}
+    <tr>
+      <td>{{ p.name }}</td>
+      <td>{{ p.song_count }}</td>
+      <td>
+        <form class="inline" method="post" action="{{ url_for('playlist_delete', playlist_id=p.id) }}" onsubmit="return confirm('Delete playlist ' + {{ p.name|tojson }} + ' from Navidrome? This cannot be undone.');">
+          <button type="submit" class="danger" style="margin-top:0">Delete</button>
+        </form>
+      </td>
+    </tr>
+    {% else %}
+    <tr><td colspan="3" class="empty">No playlists on the server yet.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+{% endblock %}

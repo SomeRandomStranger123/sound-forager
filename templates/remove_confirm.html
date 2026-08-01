@@ -1,8 +1,12 @@
 {% extends "base.html" %}
-{% block title %}Remove{% endblock %}
+{% block title %}Confirm Remove{% endblock %}
 {% block content %}
-<h1>Remove {{ target }}</h1>
-<p class="subtitle">{{ era }}</p>
+<h1>Confirm Remove</h1>
+<p class="subtitle">
+  {{ selections|selectattr('kind', 'eq', 'artist')|list|length }} artist(s),
+  {{ selections|selectattr('kind', 'eq', 'album')|list|length }} album(s),
+  {{ selections|selectattr('kind', 'eq', 'track')|list|length }} track(s) selected.
+</p>
 
 {% if matches %}
 <div class="card">
@@ -13,15 +17,24 @@
   </div>
 
   <form method="post" action="{{ url_for('remove_execute') }}">
-    <input type="hidden" name="artist" value="{{ artist }}">
-    {% if album %}<input type="hidden" name="album" value="{{ album }}">{% endif %}
-    <label class="checkline"><input type="checkbox" name="blacklist" value="1"> Also stop recommending this artist in future runs</label>
-    <button type="submit" class="danger" onsubmit="return confirm('Move these files to Trash?');">Move to Trash</button>
-    <a class="btn secondary" href="{{ url_for('library_page') }}">Cancel</a>
+    {% for s in selections %}
+      {% if s.kind == 'artist' %}
+      <input type="hidden" name="artist" value="{{ s.artist }}">
+      {% elif s.kind == 'album' %}
+      <input type="hidden" name="album" value="{{ s.artist }}{{ sep }}{{ s.album }}">
+      {% else %}
+      <input type="hidden" name="track" value="{{ s.artist }}{{ sep }}{{ s.album }}{{ sep }}{{ s.track }}">
+      {% endif %}
+    {% endfor %}
+    {% if whole_artists %}
+    <label class="checkline"><input type="checkbox" name="blacklist" value="1"> Also stop recommending {{ whole_artists|join(', ') }} in future runs</label>
+    {% endif %}
+    <button type="submit" class="danger" onclick="return confirm('Move these files to Trash?');">Move to Trash</button>
+    <a class="btn secondary" href="{{ url_for('remove_page') }}">Cancel</a>
   </form>
 </div>
 {% else %}
-<p class="empty">Nothing found for {{ target }} in the library.</p>
-<a class="btn secondary" href="{{ url_for('library_page') }}">Back to Library</a>
+<p class="empty">Nothing matched the current selection - it may already be gone.</p>
+<a class="btn secondary" href="{{ url_for('remove_page') }}">Back to Remove</a>
 {% endif %}
 {% endblock %}

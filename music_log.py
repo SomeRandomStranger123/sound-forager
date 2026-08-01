@@ -4,20 +4,27 @@
 # Shared append-only log used by organize_new_music.py, fetch_recommendations.py,
 # undo_batch.py, and dashboard.py. One row per file per stage, so you can always
 # answer "what got added, when, and as part of which batch" - and undo a batch
-# you don't like. Also logs per-agent token usage (log_agent_usage) for the
-# music-pipeline skill's Claude Code subagents, with an estimated dollar cost.
+# you don't like. Also holds two generations of per-agent cost tracking for the
+# music-pipeline/music-age-lookup skills' Claude Code subagents:
+#   - log_agent_usage() - the legacy CSV log (AGENT_LOG_PATH). Estimated cost
+#     from a single blended token count. Frozen as of 2026-07-31 - nothing new
+#     writes here, kept only so old rows aren't lost.
+#   - log_agent_usage_exact() - the current SQLite log (AGENT_DB_PATH), written
+#     by log_agent_costs.py. Exact cost computed from each agent's own real
+#     input/output/cache token counts, read straight from its transcript file.
 # This pipeline runs through a Claude Code session, not a metered API key, so
-# there's no actual per-token bill - the estimate is "what this would cost at
-# current Anthropic API list pricing", for relative comparison only.
+# there's no actual per-token bill - even the exact figures are "what this
+# would cost at current Anthropic API list pricing", for comparison only.
 
 # Import necessary modules
 import csv
 import os
+import sqlite3
 import tempfile
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from config import LOG_PATH, AGENT_LOG_PATH, BLACKLIST_PATH
+from config import LOG_PATH, AGENT_LOG_PATH, AGENT_DB_PATH, BLACKLIST_PATH, SIZE_LOG_PATH
 
 # Set global variables - track log
 # LOG_PATH and AGENT_LOG_PATH come from config.py (env-var overridable).
@@ -31,6 +38,11 @@ AGENT_FIELDS = ["timestamp", "batch_id", "phase", "agent_role", "model", "tokens
 # track log - blacklisting the same artist twice just adds a second row, harmless
 # since read_blacklisted_artists() dedupes on read.
 BLACKLIST_FIELDS = ["timestamp", "artist"]  # Column order for the blacklist file.
+
+# Set global variables - storage size history
+# SIZE_LOG_PATH comes from config.py (env-var overridable). One row per
+# dashboard build, so build_html() can chart library growth over time.
+SIZE_FIELDS = ["timestamp", "total_bytes", "artist_count", "album_count"]  # Column order for the size history log.
 
 # Anthropic API list pricing, $ per million tokens, checked 2026-07-25 against
 # https://platform.claude.com/docs/en/about-claude/pricing - update if it drifts.
@@ -169,6 +181,66 @@ def read_blacklisted_artists():
         return {row["artist"].strip().lower() for row in csv.DictReader(f) if row["artist"].strip()}
 
 
+# Every raw row from the blacklist file, in original casing with timestamps, or
+# an empty list if it doesn't exist yet. Unlike read_blacklisted_artists(),
+# this doesn't dedupe - blacklist_manager.py's --list wants to show every
+# blacklist event, not just the distinct artist names.
+def read_blacklist_rows():
+    if not os.path.exists(BLACKLIST_PATH):
+        return []
+    with open(BLACKLIST_PATH, newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+# Rewrite the blacklist file, dropping every row whose artist case-insensitively
+# matches `artist` (same comparison read_blacklisted_artists() already uses).
+# Always leaves a header row behind, even if no data rows remain, so the file
+# stays readable by the csv.DictReader calls above. Returns True if at least
+# one row was removed, False if nothing matched.
+def remove_blacklisted_artist(artist):
+    target = artist.strip().lower()  # Name to drop, lowercased for comparison.
+    with _lock:
+        # Read every existing row, then keep only the ones that don't match the target artist.
+        rows = read_blacklist_rows()
+        kept = [row for row in rows if row["artist"].strip().lower() != target]
+        removed = len(kept) != len(rows)  # True if at least one row got dropped.
+        # Rewrite the whole file with just the kept rows, header always included.
+        with open(BLACKLIST_PATH, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=BLACKLIST_FIELDS)
+            writer.writeheader()
+            writer.writerows(kept)
+    return removed
+
+
+# Append one row snapshotting the library's total on-disk size - one row per
+# dashboard build (see dashboard.py's main()), not per page view, so the
+# growth history reflects actual pipeline runs rather than dashboard visits.
+def log_size_snapshot(total_bytes, artist_count, album_count):
+    with _lock:
+        # Check whether the file exists yet, so we know if a header row is needed.
+        is_new = not os.path.exists(SIZE_LOG_PATH)
+        with open(SIZE_LOG_PATH, "a", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=SIZE_FIELDS)
+            # Write the header row only on first creation.
+            if is_new:
+                writer.writeheader()
+            # Write the actual snapshot row.
+            writer.writerow({
+                "timestamp": datetime.now().isoformat(timespec="seconds"),
+                "total_bytes": total_bytes,
+                "artist_count": artist_count,
+                "album_count": album_count,
+            })
+
+
+# Read every row from the size history log, or an empty list if it doesn't exist yet.
+def read_size_rows():
+    if not os.path.exists(SIZE_LOG_PATH):
+        return []
+    with open(SIZE_LOG_PATH, newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
 # Look up the blended $/MTok rate for a model, mixing input/output list price by
 # _ASSUMED_INPUT_FRACTION. Returns None for an unrecognized model rather than
 # guessing a rate.
@@ -224,6 +296,89 @@ def read_agent_rows():
         return list(csv.DictReader(f))
 
 
+# Open a connection to AGENT_DB_PATH, creating the agent_usage table if this is
+# the first write. agent_id (the Agent tool's own per-invocation id, pulled
+# from its transcript filename) is UNIQUE so re-running log_agent_costs.py
+# for a phase that's already been logged is a no-op, not a double-count.
+def _agent_db_connect():
+    # Make sure the parent folder exists before sqlite3 tries to create the file in it.
+    os.makedirs(os.path.dirname(AGENT_DB_PATH), exist_ok=True)
+    conn = sqlite3.connect(AGENT_DB_PATH)
+    # Create the table on first use only - a no-op every call after that.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS agent_usage (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            agent_id TEXT UNIQUE NOT NULL,      -- Agent tool's own per-invocation id, for dedup.
+            timestamp TEXT NOT NULL,            -- When this row was logged.
+            batch_id TEXT NOT NULL,             -- Pipeline batch this agent ran as part of.
+            phase TEXT NOT NULL,                -- e.g. phase1_recommend / phase2_merge / phase3_fetch / age_lookup.
+            agent_role TEXT NOT NULL,           -- The Agent tool's own description text for this call.
+            model TEXT NOT NULL,                -- Short model family - haiku/sonnet/opus.
+            input_tokens INTEGER NOT NULL,
+            output_tokens INTEGER NOT NULL,
+            cache_creation_tokens INTEGER NOT NULL,
+            cache_read_tokens INTEGER NOT NULL,
+            cost_usd REAL NOT NULL,             -- Exact cost, computed from the four token counts above.
+            duration_ms INTEGER NOT NULL
+        )
+    """)
+    return conn
+
+
+# Insert one exact-cost agent usage row. Returns True if a new row was
+# actually inserted, False if agent_id was already logged (INSERT OR IGNORE
+# hit the UNIQUE constraint) - lets a caller know whether to count this
+# invocation in a "just logged" summary or skip it as already-seen.
+def log_agent_usage_exact(batch_id, phase, agent_role, model, input_tokens, output_tokens,
+                           cache_creation_tokens, cache_read_tokens, cost_usd, duration_ms, agent_id):
+    with _lock:
+        conn = _agent_db_connect()
+        # Insert the row - OR IGNORE means a repeat agent_id is silently skipped
+        # instead of raising, so re-running a phase's logging call is harmless.
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO agent_usage "
+            "(agent_id, timestamp, batch_id, phase, agent_role, model, input_tokens, output_tokens, "
+            " cache_creation_tokens, cache_read_tokens, cost_usd, duration_ms) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (agent_id, datetime.now().isoformat(timespec="seconds"), batch_id, phase, agent_role, model,
+             input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd, duration_ms),
+        )
+        conn.commit()
+        # rowcount is 0 if the INSERT OR IGNORE hit the UNIQUE constraint and skipped.
+        inserted = cur.rowcount > 0
+        conn.close()
+    return inserted
+
+
+# Read every row from the exact-cost agent usage DB, oldest first, or an empty
+# list if it doesn't exist yet (mirrors read_agent_rows()'s "no file yet" behavior).
+def read_agent_usage_rows_exact():
+    if not os.path.exists(AGENT_DB_PATH):
+        return []
+    conn = _agent_db_connect()
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute("SELECT * FROM agent_usage ORDER BY timestamp").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+# Total exact dollar cost logged across every agent call in the last `hours`
+# hours - lets the music-pipeline skill warn before a run pushes a self-imposed
+# daily budget (config.MUSIC_COST_BUDGET) over the top, instead of finding out
+# after. Reads AGENT_DB_PATH (the exact-cost DB), not the legacy CSV estimate.
+def cost_used_since(hours=24):
+    cutoff = datetime.now() - timedelta(hours=hours)
+    total = 0.0
+    # Walk every exact-cost row, adding up cost_usd for ones inside the window.
+    for r in read_agent_usage_rows_exact():
+        try:
+            if datetime.fromisoformat(r["timestamp"]) >= cutoff:
+                total += r["cost_usd"]
+        except (ValueError, KeyError):
+            continue
+    return total
+
+
 # Run a handful of quick checks on the pure pricing/cost logic.
 def _selftest():
     # Check the blended rate math for a known and an unknown model.
@@ -269,6 +424,47 @@ def _selftest():
         add_blacklisted_artist("Some Other Artist")
         assert read_blacklisted_artists() == {"blue october", "some other artist"}
     BLACKLIST_PATH = real_path
+
+    # Exact-cost DB round-trip: insert, re-insert the same agent_id (should no-op,
+    # not double-log), and read back - against a scratch file so this never
+    # touches the real AGENT_DB_PATH.
+    global AGENT_DB_PATH
+    real_agent_db_path = AGENT_DB_PATH
+    with tempfile.TemporaryDirectory() as tmp:
+        AGENT_DB_PATH = os.path.join(tmp, "agent_usage.db")
+        inserted = log_agent_usage_exact(
+            "b1", "phase1_recommend", "owned-taste", "haiku",
+            input_tokens=100, output_tokens=50, cache_creation_tokens=200,
+            cache_read_tokens=1000, cost_usd=0.0021, duration_ms=1500, agent_id="agent-1",
+        )
+        assert inserted is True
+        # Same agent_id again - must be ignored, not appended as a second row.
+        inserted_again = log_agent_usage_exact(
+            "b1", "phase1_recommend", "owned-taste", "haiku",
+            input_tokens=999, output_tokens=999, cache_creation_tokens=999,
+            cache_read_tokens=999, cost_usd=9.9, duration_ms=9999, agent_id="agent-1",
+        )
+        assert inserted_again is False
+        rows = read_agent_usage_rows_exact()
+        assert len(rows) == 1
+        assert rows[0]["agent_role"] == "owned-taste"
+        assert abs(rows[0]["cost_usd"] - 0.0021) < 1e-9
+
+        # cost_used_since only counts rows within the lookback window - insert a
+        # second row directly (bypassing log_agent_usage_exact, which always
+        # timestamps "now") with a 48h-old timestamp to check the cutoff.
+        conn = _agent_db_connect()
+        conn.execute(
+            "INSERT INTO agent_usage (agent_id, timestamp, batch_id, phase, agent_role, model, "
+            "input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd, duration_ms) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("agent-old", (datetime.now() - timedelta(hours=48)).isoformat(timespec="seconds"),
+             "b0", "phase1_recommend", "owned-taste", "haiku", 999, 999, 999, 999, 9.9, 999),
+        )
+        conn.commit()
+        conn.close()
+        assert abs(cost_used_since(24) - 0.0021) < 1e-9  # the 48h-old row falls outside a 24h window
+    AGENT_DB_PATH = real_agent_db_path
 
     print("All self-tests passed.")
 
