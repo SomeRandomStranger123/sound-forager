@@ -2,25 +2,112 @@
 {% block title %}Playlist{% endblock %}
 {% block content %}
 <h1>Build a playlist</h1>
-<p class="subtitle">Give a few tracks you like and a subagent picks similar tracks already in your library to build a real Navidrome playlist from - nothing gets fetched, only what you already own gets used. Nothing is created in Navidrome until you approve the proposed tracklist on the next page.</p>
+<p class="subtitle">Three ways to build a real Navidrome playlist - nothing gets fetched, only what you already own gets used. Nothing is created in Navidrome until you confirm a proposed tracklist.</p>
 
-{% if not claude_available %}
-<div class="card" style="border-color:var(--danger)">
-  <strong>The <code>claude</code> CLI isn't on PATH.</strong>
-  <p>Install it once in your own terminal, then reload this page:</p>
-  <pre>npm install -g @anthropic-ai/claude-code
+<details class="playlist-tab" open>
+  <summary>Seed tracks (AI similarity)</summary>
+  <div class="card">
+    <p class="subtitle">Give a few tracks you like and a subagent picks similar tracks already in your library.</p>
+
+    {% if not claude_available %}
+    <div class="card" style="border-color:var(--danger)">
+      <strong>The <code>claude</code> CLI isn't on PATH.</strong>
+      <p>Install it once in your own terminal, then reload this page:</p>
+      <pre>npm install -g @anthropic-ai/claude-code
 claude --version</pre>
-</div>
-{% endif %}
+    </div>
+    {% endif %}
 
-<form method="post">
-  <label for="name">Playlist name</label>
-  <input type="text" id="name" name="name" placeholder="e.g. Rainy Day">
+    <form method="post">
+      <label for="name">Playlist name</label>
+      <input type="text" id="name" name="name" placeholder="e.g. Rainy Day">
 
-  <label for="seed_tracks">Seed tracks (similar to these)</label>
-  <textarea id="seed_tracks" name="seed_tracks" placeholder="Arizona Zervas - Roxanne&#10;Drake - Hotline Bling" required></textarea>
-  <div class="hint">One "Artist - Title" per line - these don't have to be tracks you own, just what you want the playlist to feel like.</div>
+      <label for="seed_tracks">Seed tracks (similar to these)</label>
+      <textarea id="seed_tracks" name="seed_tracks" placeholder="Arizona Zervas - Roxanne&#10;Drake - Hotline Bling" required></textarea>
+      <div class="hint">One "Artist - Title" per line - these don't have to be tracks you own, just what you want the playlist to feel like.</div>
 
-  <button type="submit" {% if not claude_available %}disabled{% endif %}>Propose a tracklist</button>
-</form>
+      <button type="submit" {% if not claude_available %}disabled{% endif %}>Propose a tracklist</button>
+    </form>
+  </div>
+</details>
+
+<details class="playlist-tab">
+  <summary>By options</summary>
+  <div class="card">
+    <p class="subtitle">Spotify-style generator - picks tracks mechanically by genre, year range, and count. No AI judgment involved.</p>
+
+    {% if not navidrome_configured %}
+    <div class="card" style="border-color:var(--danger)">
+      <strong>Navidrome isn't configured.</strong>
+      <p>Run <code>set_navidrome_credentials.py</code> first, then reload this page.</p>
+    </div>
+    {% elif genre_error %}
+    <div class="card" style="border-color:var(--danger)">
+      <strong>Couldn't load genres from Navidrome.</strong>
+      <p>{{ genre_error }}</p>
+    </div>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('playlist_options_preview') }}">
+      <label for="opt-name">Playlist name</label>
+      <input type="text" id="opt-name" name="name" placeholder="e.g. Genre Mix">
+
+      <label for="opt-genre">Genre</label>
+      <select id="opt-genre" name="genre">
+        <option value="">Any genre</option>
+        {% for g in genres %}
+        <option value="{{ g.name }}">{{ g.name }} ({{ g.song_count }})</option>
+        {% endfor %}
+      </select>
+
+      <label for="opt-from-year">From year</label>
+      <input type="number" id="opt-from-year" name="from_year" placeholder="e.g. 1990">
+
+      <label for="opt-to-year">To year</label>
+      <input type="number" id="opt-to-year" name="to_year" placeholder="e.g. 1999">
+
+      <label for="opt-count">Number of tracks</label>
+      <input type="number" id="opt-count" name="count" value="25" min="1" max="200">
+
+      <button type="submit" {% if not navidrome_configured %}disabled{% endif %}>Preview tracklist</button>
+    </form>
+  </div>
+</details>
+
+<details class="playlist-tab">
+  <summary>Create your own</summary>
+  <div class="card">
+    <p class="subtitle">Type an explicit tracklist yourself - resolved directly against your library, zero AI/proposal step.</p>
+
+    {% if not navidrome_configured %}
+    <div class="card" style="border-color:var(--danger)">
+      <strong>Navidrome isn't configured.</strong>
+      <p>Run <code>set_navidrome_credentials.py</code> first, then reload this page.</p>
+    </div>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('playlist_manual_preview') }}">
+      <label for="man-name">Playlist name</label>
+      <input type="text" id="man-name" name="name" placeholder="e.g. Road Trip">
+
+      <label for="man-tracks">Tracks</label>
+      <textarea id="man-tracks" name="tracks" placeholder="Arizona Zervas - Roxanne&#10;Drake - Hotline Bling" required></textarea>
+      <div class="hint">One "Artist - Title" per line, exactly like the seed tracks above - matched directly against your library.</div>
+
+      <button type="submit" {% if not navidrome_configured %}disabled{% endif %}>Preview tracklist</button>
+    </form>
+  </div>
+</details>
+
+<!-- keep only one tab open at a time - same bare-<details> exclusivity trick as base.html's nav dropdowns -->
+<script>
+  (function () {
+    var tabs = document.querySelectorAll('details.playlist-tab');
+    tabs.forEach(function (d) {
+      d.addEventListener('toggle', function () {
+        if (d.open) tabs.forEach(function (o) { if (o !== d) o.open = false; });
+      });
+    });
+  })();
+</script>
 {% endblock %}

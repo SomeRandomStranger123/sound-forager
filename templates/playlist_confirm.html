@@ -1,0 +1,44 @@
+{#
+  Shared preview/confirm page for the "By options" and "Create your own" playlist builders -
+  same propose-then-approve shape as job.html's playlist_stage_a branch, just synchronous (no
+  job/status page needed, since neither builder involves a headless claude call).
+#}
+{% extends "base.html" %}
+{% block title %}Confirm Playlist{% endblock %}
+{% block content %}
+<h1>Confirm playlist</h1>
+<p class="subtitle">Nothing is created in Navidrome until you submit below.</p>
+
+{% if tracks %}
+<div class="card">
+  <form method="post" action="{{ url_for('playlist_create') }}">
+    <label for="pl-name">Playlist name</label>
+    <input type="text" id="pl-name" name="name" value="{{ name }}">
+    <table>
+      <thead><tr><th></th><th>Track</th><th>Info</th></tr></thead>
+      <tbody>
+      {% for t in tracks %}
+        <tr>
+          <td><input type="checkbox" name="song_id" value="{{ t.id }}" id="tk{{ loop.index0 }}" checked></td>
+          <td><label for="tk{{ loop.index0 }}" style="margin:0">{{ t.artist }} - {{ t.title }}</label></td>
+          <td>{{ t.info }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <button type="submit">Create playlist from selected</button>
+    <a class="btn secondary" href="{{ url_for('playlist_page') }}">Discard</a>
+  </form>
+</div>
+{% if skipped %}
+<div class="card">
+  <p>{{ skipped|length }} line(s) not found in the library:</p>
+  <pre>{% for s in skipped %}{{ s }}
+{% endfor %}</pre>
+</div>
+{% endif %}
+{% else %}
+<p class="empty">No tracks matched - see above.</p>
+<a class="btn secondary" href="{{ url_for('playlist_page') }}">Back</a>
+{% endif %}
+{% endblock %}

@@ -73,22 +73,23 @@ def _subsonic_call(base_url, endpoint, params):
 
 # Pick the best song match out of a Subsonic search3 response for a given
 # artist/title query - exact case-insensitive match on both fields, since
-# search3 already does the fuzzy matching server-side. Returns a song id, or
-# None if nothing in the results looks like an actual match.
+# search3 already does the fuzzy matching server-side. Returns the matched
+# song object (not just its id, since the manual playlist builder's preview
+# wants to show what actually matched), or None if the results are empty.
 def _best_song_match(artist, title, search_result):
     # Look for an exact case-insensitive artist+title match first.
     songs = ((search_result.get("searchResult3") or {}).get("song")) or []
     for song in songs:
         if (song.get("artist") or "").strip().lower() == artist.strip().lower() and \
            (song.get("title") or "").strip().lower() == title.strip().lower():
-            return song.get("id")
+            return song
     # No exact match - fall back to the top result if there is one, better than nothing.
-    return songs[0].get("id") if songs else None
+    return songs[0] if songs else None
 
 
-# Resolve one "Artist - Title" query to a Navidrome song id, or None if it
-# isn't in the library at all.
-def resolve_song_id(base_url, username, password, query):
+# Resolve one "Artist - Title" query to the matching Subsonic song object, or
+# None if it isn't in the library at all.
+def resolve_song(base_url, username, password, query):
     # Split the query into its artist/title halves.
     artist, _, title = query.partition(" - ")
     artist, title = artist.strip(), title.strip() or query.strip()
@@ -97,6 +98,13 @@ def resolve_song_id(base_url, username, password, query):
     params.update({"query": title, "songCount": 10, "artistCount": 0, "albumCount": 0})
     result = _subsonic_call(base_url, "search3", params)
     return _best_song_match(artist, title, result)
+
+
+# Resolve one "Artist - Title" query to a Navidrome song id, or None if it
+# isn't in the library at all.
+def resolve_song_id(base_url, username, password, query):
+    song = resolve_song(base_url, username, password, query)
+    return song.get("id") if song else None
 
 
 # Create a new Navidrome playlist named `name` containing every resolved song id.
@@ -119,6 +127,130 @@ def create_playlist(base_url, username, password, name, song_ids):
     if payload.get("status") != "ok":
         error = payload.get("error", {})
         raise RuntimeError(f"Navidrome createPlaylist rejected: {error.get('message', payload)}")
+
+
+# Build the extra getRandomSongs query params (size + optional genre/year filters) - kept
+# separate from fetch_random_songs so the "only include a filter if it's actually set" logic is
+# unit-testable without a network call.
+def _random_songs_params(size, genre=None, from_year=None, to_year=None):
+    params = {"size": size}
+    if genre:
+        params["genre"] = genre
+    if from_year:
+        params["fromYear"] = from_year
+    if to_year:
+        params["toYear"] = to_year
+    return params
+
+
+# Pull the genre list out of a getGenres response, alphabetically sorted - Navidrome's own
+# ordering isn't guaranteed, and a stable order keeps the "By options" dropdown from jumping
+# around across reloads.
+def _normalize_genres(payload):
+    genres = ((payload.get("genres") or {}).get("genre")) or []
+    return sorted(
+        [{"name": g.get("value", ""), "song_count": g.get("songCount", 0)} for g in genres if g.get("value")],
+        key=lambda g: g["name"].lower(),
+    )
+
+
+# Pull the playlist list out of a getPlaylists response.
+def _normalize_playlists(payload):
+    playlists = ((payload.get("playlists") or {}).get("playlist")) or []
+    return [{"id": p.get("id"), "name": p.get("name", ""), "song_count": p.get("songCount", 0)} for p in playlists]
+
+
+# Fetch every genre Navidrome knows about, alphabetically sorted with each genre's track count -
+# feeds the "By options" playlist builder's dropdown.
+def fetch_genres(base_url, username, password):
+    params = _subsonic_params(username, password)
+    payload = _subsonic_call(base_url, "getGenres", params)
+    return _normalize_genres(payload)
+
+
+# Pull `size` random songs from the library, optionally filtered by genre and/or year range -
+# the mechanical, non-AI backbone of the "By options" playlist builder. Returns real Subsonic
+# song objects (id already resolved), the same shape create_playlist's song_ids come from.
+def fetch_random_songs(base_url, username, password, size, genre=None, from_year=None, to_year=None):
+    params = _subsonic_params(username, password)
+    params.update(_random_songs_params(size, genre, from_year, to_year))
+    payload = _subsonic_call(base_url, "getRandomSongs", params)
+    return ((payload.get("randomSongs") or {}).get("song")) or []
+
+
+# List every playlist currently on the Navidrome server - not just ones this app created,
+# Navidrome has no concept of that distinction.
+def fetch_playlists(base_url, username, password):
+    params = _subsonic_params(username, password)
+    payload = _subsonic_call(base_url, "getPlaylists", params)
+    return _normalize_playlists(payload)
+
+
+# Delete one playlist by id - irreversible on the Navidrome side, the caller's UI is responsible
+# for confirming with the user first.
+def delete_playlist(base_url, username, password, playlist_id):
+    params = _subsonic_params(username, password)
+    params["id"] = playlist_id
+    _subsonic_call(base_url, "deletePlaylist", params)
+
+
+# Read Navidrome credentials the same way build_playlist does below, shared by every high-level
+# (credential-reading) wrapper so each one isn't repeating the same three lines.
+def _credentials():
+    base_url = nd._env("NAVIDROME_URL")
+    username = nd._env("NAVIDROME_USER")
+    password = nd._password(username)
+    return base_url, username, password
+
+
+# List every genre Navidrome knows about, for the "By options" builder's dropdown.
+def list_genres():
+    base_url, username, password = _credentials()
+    return fetch_genres(base_url, username, password)
+
+
+# Pull a random tracklist matching the given "By options" criteria, for preview before anything
+# is actually created in Navidrome. `genre` may be falsy for "any genre"; `from_year`/`to_year`
+# may be None for an open-ended range.
+def preview_options_tracks(genre, from_year, to_year, count):
+    base_url, username, password = _credentials()
+    return fetch_random_songs(base_url, username, password, count, genre or None, from_year or None, to_year or None)
+
+
+# Resolve every "Artist - Title" line to its matching library song for preview, same syntax and
+# resolution logic as the seed-track flow's resolve_song_id but split into (resolved, skipped)
+# so the manual builder can show the user what would be created before anything actually is.
+def preview_manual_tracks(queries):
+    base_url, username, password = _credentials()
+    resolved, skipped = [], []
+    for query in queries:
+        song = resolve_song(base_url, username, password, query)
+        if song:
+            resolved.append({"id": song.get("id"), "artist": song.get("artist", ""), "title": song.get("title", "")})
+        else:
+            skipped.append(query)
+    return resolved, skipped
+
+
+# Create a playlist directly from already-resolved song ids - the shared final step for both the
+# options-based and manual playlist builders, once the user has confirmed the preview.
+def create_playlist_from_ids(name, song_ids):
+    base_url, username, password = _credentials()
+    if not song_ids:
+        raise RuntimeError("No tracks selected - nothing to playlist.")
+    create_playlist(base_url, username, password, name, song_ids)
+
+
+# List every playlist currently on the Navidrome server, for the management page.
+def list_playlists():
+    base_url, username, password = _credentials()
+    return fetch_playlists(base_url, username, password)
+
+
+# Delete one playlist from the Navidrome server by id.
+def remove_playlist(playlist_id):
+    base_url, username, password = _credentials()
+    delete_playlist(base_url, username, password, playlist_id)
 
 
 # Resolve every query to a song id (skipping and reporting anything not found),
@@ -173,11 +305,28 @@ def _selftest():
             ]
         }
     }
-    assert _best_song_match("Drake", "Hotline Bling", search_result) == "s1"
-    assert _best_song_match("drake", "hotline bling", search_result) == "s1"  # case-insensitive
+    assert _best_song_match("Drake", "Hotline Bling", search_result)["id"] == "s1"
+    assert _best_song_match("drake", "hotline bling", search_result)["id"] == "s1"  # case-insensitive
     # No exact match - falls back to the top result rather than returning nothing.
-    assert _best_song_match("Nobody", "Nothing", search_result) == "s1"
+    assert _best_song_match("Nobody", "Nothing", search_result)["id"] == "s1"
     assert _best_song_match("Nobody", "Nothing", {"searchResult3": {}}) is None
+
+    # Options builder: param-building only includes filters that were actually set.
+    assert _random_songs_params(25) == {"size": 25}
+    assert _random_songs_params(10, genre="Rock", from_year=1990, to_year=1999) == {
+        "size": 10, "genre": "Rock", "fromYear": 1990, "toYear": 1999,
+    }
+
+    # Options builder: getGenres/getPlaylists response normalizing.
+    genres_payload = {"genres": {"genre": [{"value": "Rock", "songCount": 5}, {"value": "Jazz", "songCount": 2}]}}
+    assert _normalize_genres(genres_payload) == [
+        {"name": "Jazz", "song_count": 2}, {"name": "Rock", "song_count": 5},
+    ]
+    assert _normalize_genres({}) == []
+    playlists_payload = {"playlists": {"playlist": [{"id": "p1", "name": "Mix", "songCount": 3}]}}
+    assert _normalize_playlists(playlists_payload) == [{"id": "p1", "name": "Mix", "song_count": 3}]
+    assert _normalize_playlists({}) == []
+
     print("All self-tests passed.")
 
 

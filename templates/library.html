@@ -5,31 +5,47 @@
 <p class="subtitle">{{ artists|length }} artist(s) owned.</p>
 
 <div>
-  <form method="post" action="{{ url_for('library_refresh_ages_musicbrainz') }}" class="inline">
-    <button type="submit" class="secondary">Refresh via MusicBrainz</button>
-  </form>
-  <form method="post" action="{{ url_for('library_refresh_ages_itunes') }}" class="inline">
-    <button type="submit" class="secondary">Refresh via iTunes</button>
-  </form>
-  <form method="post" action="{{ url_for('library_refresh_ages_ai') }}" class="inline">
-    <button type="submit" class="secondary">Refresh via AI (fast, unverified)</button>
+  <details class="nav-menu">
+    <summary class="btn secondary">Refresh Metadata</summary>
+    <div class="nav-menu-panel">
+      <form method="post" action="{{ url_for('library_refresh_ages_musicbrainz') }}" class="inline">
+        <label class="checkline age-upgrade-check"><input type="checkbox" name="upgrade_ai" value="1"> Also upgrade AI-guessed years</label>
+        <button type="submit" title="Fills in artist debut years from MusicBrainz. Rate-limited, so a large library takes a few minutes. Check the box above to also re-verify any year currently marked as an AI guess.">Refresh via MusicBrainz</button>
+      </form>
+      <form method="post" action="{{ url_for('library_refresh_ages_itunes') }}" class="inline">
+        <label class="checkline age-upgrade-check"><input type="checkbox" name="upgrade_ai" value="1"> Also upgrade AI-guessed years</label>
+        <button type="submit" title="Fills in album release years from iTunes. Rate-limited, so a large library takes a few minutes. Check the box above to also re-verify any year currently marked as an AI guess.">Refresh via iTunes</button>
+      </form>
+      <form method="post" action="{{ url_for('library_refresh_ages_ai') }}" class="inline">
+        <button type="submit" title="Asks Claude subagents to recall years from their own knowledge for whatever's still missing. Much faster since there's no shared rate limit, but every year it produces is a guess, not a verified lookup - shown with a &quot;~&quot;.">Refresh via AI (fast, unverified)</button>
+      </form>
+      <form method="post" action="{{ url_for('library_refresh_genres') }}" class="inline">
+        <button type="submit" title="Fills in missing genre tags via iTunes, for artists whose tracks don't have one yet. Rate-limited, writes straight onto the track files.">Refresh Missing Genres</button>
+      </form>
+    </div>
+  </details>
+  <form method="post" action="{{ url_for('library_check_integrity') }}" class="inline">
+    <button type="submit" class="secondary">Check integrity</button>
   </form>
 </div>
-<a class="btn secondary" href="{{ url_for('old_artists_page') }}">Find old artists</a>
-<p class="hint">MusicBrainz fills in artist debut years, iTunes fills in album release years -
-  both are rate-limited, so a large library takes a few minutes. "Refresh via AI" asks Claude
-  subagents to recall years from their own knowledge instead, for whatever's still missing -
-  much faster since there's no shared rate limit, but every year it produces is a guess, not a
-  verified lookup, and shows with a "~" for that reason.</p>
 
-<input type="text" id="filter" placeholder="Filter by artist or album..." autofocus>
+<div style="display:flex; gap:8px; align-items:flex-start;">
+  <input type="text" id="filter" placeholder="Filter by artist or album..." autofocus style="flex:1;">
+  <select id="genreFilter">
+    <option value="">All genres</option>
+    {% for g in genres %}
+    <option value="{{ g|lower }}">{{ g }}</option>
+    {% endfor %}
+  </select>
+</div>
 
 <table style="margin-top:16px">
-  <thead><tr><th>Artist</th><th>Active since</th><th>Albums</th><th></th></tr></thead>
+  <thead><tr><th>Artist</th><th>Genre</th><th>Active since</th><th>Albums</th></tr></thead>
   <tbody id="rows">
     {% for a in artists %}
-    <tr data-search="{{ (a.artist ~ ' ' ~ a.albums|map(attribute='name')|join(' '))|lower }}">
+    <tr data-search="{{ (a.artist ~ ' ' ~ a.albums|map(attribute='name')|join(' '))|lower }}" data-genre="{{ (a.genre or 'Unknown')|lower }}">
       <td>{{ a.artist }}</td>
+      <td>{{ a.genre or 'Unknown' }}</td>
       <td>
         {% if a.debut_year %}
           {% if a.debut_source == 'ai' %}
@@ -37,6 +53,10 @@
           {% else %}
             Active since {{ a.debut_year }} ({{ a.age }} yrs)
           {% endif %}
+          <form method="post" action="{{ url_for('library_clear_artist_age') }}" class="inline">
+            <input type="hidden" name="artist" value="{{ a.artist }}">
+            <button type="submit" class="age-clear" title="Remove this cached year so a refresh can look it up again">&times;</button>
+          </form>
         {% else %}
           Unknown
         {% endif %}
@@ -44,13 +64,12 @@
       <td>
         {% if a.albums %}
           {% for album in a.albums %}
-            <a href="{{ url_for('remove_confirm', artist=a.artist, album=album.name) }}">{{ album.name }}</a>{% if album.year %}<span{% if album.source == 'ai' %} title="AI estimate, not verified via iTunes"{% endif %}> ({% if album.source == 'ai' %}~{% endif %}{{ album.year }})</span>{% endif %}{{ ', ' if not loop.last }}
+            {{ album.name }}{% if album.year %}<span{% if album.source == 'ai' %} title="AI estimate, not verified via iTunes"{% endif %}> ({% if album.source == 'ai' %}~{% endif %}{{ album.year }})</span><form method="post" action="{{ url_for('library_clear_album_age') }}" class="inline"><input type="hidden" name="artist" value="{{ a.artist }}"><input type="hidden" name="album" value="{{ album.name }}"><button type="submit" class="age-clear" title="Remove this cached year so a refresh can look it up again">&times;</button></form>{% endif %}{{ ', ' if not loop.last }}
           {% endfor %}
         {% else %}
           (singles only)
         {% endif %}
       </td>
-      <td><a class="btn secondary" href="{{ url_for('remove_confirm', artist=a.artist) }}">Remove artist</a></td>
     </tr>
     {% else %}
     <tr><td colspan="4" class="empty">No artists in the library yet.</td></tr>
@@ -59,13 +78,20 @@
 </table>
 
 <script>
-  // Client-side artist/album filter - no round-trip to the server needed for this.
+  // Client-side artist/album/genre filter - no round-trip to the server needed for this.
   const filterBox = document.getElementById('filter');
+  const genreFilter = document.getElementById('genreFilter');
   const rows = document.querySelectorAll('#rows tr[data-search]');
-  // Hide any row whose precomputed "artist + albums" search string doesn't match the typed text.
-  filterBox.addEventListener('input', () => {
+  // A row shows only when it matches BOTH the typed text and the selected genre (empty genre = any).
+  function applyFilters() {
     const q = filterBox.value.trim().toLowerCase();
-    rows.forEach(r => { r.style.display = r.dataset.search.includes(q) ? '' : 'none'; });
-  });
+    const g = genreFilter.value;
+    rows.forEach(r => {
+      const matches = r.dataset.search.includes(q) && (!g || r.dataset.genre === g);
+      r.style.display = matches ? '' : 'none';
+    });
+  }
+  filterBox.addEventListener('input', applyFilters);
+  genreFilter.addEventListener('change', applyFilters);
 </script>
 {% endblock %}

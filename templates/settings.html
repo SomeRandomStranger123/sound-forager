@@ -13,7 +13,8 @@
     <tr><td>Incoming</td><td>{{ paths.INCOMING_DIR }}</td></tr>
     <tr><td>Trash</td><td>{{ paths.TRASH_DIR }}</td></tr>
     <tr><td>Track log</td><td>{{ paths.LOG_PATH }}</td></tr>
-    <tr><td>Agent usage log</td><td>{{ paths.AGENT_LOG_PATH }}</td></tr>
+    <tr><td>Agent usage log (legacy)</td><td>{{ paths.AGENT_LOG_PATH }}</td></tr>
+    <tr><td>Agent cost DB (exact)</td><td>{{ paths.AGENT_DB_PATH }}</td></tr>
     <tr><td>Dashboard file</td><td>{{ paths.DASHBOARD_PATH }}</td></tr>
     <tr><td>Age cache</td><td>{{ paths.AGE_CACHE_PATH }}</td></tr>
     <tr><td>Navidrome</td><td>{{ "Configured" if navidrome_configured else "Not configured" }}</td></tr>
@@ -45,6 +46,22 @@
     <input type="number" id="min_artist_year" name="min_artist_year" value="{{ min_artist_year or '' }}" placeholder="e.g. 2000">
     <div class="hint">Blank clears the cutoff (recommend from any era, same as today). This
       running web app won't pick up a change until you restart it, same as MUSIC_ROOT above.</div>
+    <button type="submit">Save</button>
+  </form>
+</div>
+
+<h2>Cost budget</h2>
+<div class="card">
+  <p>The <code>music-pipeline</code>/<code>music-age-lookup</code> skills check this against
+  the exact dollar cost logged for every subagent in the last 24 hours (see the Dashboard's
+  agent cost breakdown) before spawning a new batch - it's a soft warning at 80% of budget and
+  again at 100%, not a hard block. A typical full pipeline batch (15-40 songs) costs roughly
+  $0.30-$0.95, so $1.50/day covers one generous batch with headroom.</p>
+  <form method="post" action="{{ url_for('settings_change_cost_budget') }}">
+    <label for="cost_budget">Daily subagent cost budget ($)</label>
+    <input type="number" id="cost_budget" name="cost_budget" value="{{ cost_budget or '' }}" step="0.01" min="0" placeholder="e.g. 1.50">
+    <div class="hint">Blank clears the budget (no warning, same as today). This running web
+      app won't pick up a change until you restart it, same as MUSIC_ROOT above.</div>
     <button type="submit">Save</button>
   </form>
 </div>

@@ -5,11 +5,15 @@ description: Runs this user's personal music-recommendation pipeline for their l
 
 # Music Pipeline
 
-Nine subagents across three phases, each stage's verbose output (a 100+ artist
-library dump, Navidrome API responses, a wall of yt-dlp logs) staying
-contained in that subagent's own context instead of piling into the main
-conversation. Only short, decision-relevant reports come back to you between
-phases.
+Up to six subagents across three phases (down from the original nine - the
+five wildcard-discovery angles now consolidate into one or two agents instead
+of five, see Phase 1), each stage's verbose output (a 100+ artist library
+dump, Navidrome API responses, a wall of yt-dlp logs) staying contained in
+that subagent's own context instead of piling into the main conversation.
+Only short, decision-relevant reports come back to you between phases. Most
+Phase 1/2 agents also get a small artists-only library list instead of the
+full artist:albums dump (see Phase 1) - re-embedding that full dump into
+every agent's prompt used to be the run's dominant token cost.
 
 ## Direct requests skip Phase 1
 
@@ -29,9 +33,15 @@ source or skip the concurrency-safety flag.
 
 Cheap and deterministic, no reason to spend subagent tokens re-deriving it:
 ```
+cd C:\code\Music && python library_summary.py --artists-only
 cd C:\code\Music && python library_summary.py
 cd C:\code\Music && python navidrome_top.py --limit 30
 ```
+The first call (artists-only, just artist names) is the light taste context
+embedded in most Phase 1/2 agents' prompts. The second (full artist:albums
+dump) is only needed by the wildcard-deep-cuts agent, which has to know which
+albums are owned to pick deep cuts from them - every other agent embedding
+the full dump was paying for album detail it never used.
 If `navidrome_top.py` exits non-zero (credentials not set up via
 `set_navidrome_credentials.py`, unreachable server), tell the user and
 continue the pipeline without the most-played agent rather than blocking the
@@ -74,6 +84,28 @@ python -c "import music_log; print(music_log.new_batch_id())"
 ```
 Keep this `batch_id` - reuse it through every later logging and fetch call
 this run, so `undo_batch.py` can revert the whole run as one unit.
+
+Also check the running cost budget, if the user has set one via
+`MUSIC_COST_BUDGET` (see `config.py`) - off by default, same as
+`MIN_ARTIST_YEAR`. This is exact dollar cost from the same DB
+`log_agent_costs.py` writes to, not a token guess:
+```
+python -c "import music_log, config; print(music_log.cost_used_since(24)); print(config.MUSIC_COST_BUDGET or '')"
+```
+Two lines out, printed separately rather than as one f-string - nesting
+quotes or a `\t` inside a `-c` f-string breaks under both PowerShell and
+cmd quoting. An empty second line means no budget is set - skip the rest of
+this check silently, exactly like today. Otherwise, compare the first number
+(exact dollar cost of this pipeline's subagents in the last 24 hours) against
+the budget:
+- **At or past 80% of budget** - before Phase 1 spawns anything, tell the
+  user plainly in chat, e.g. "You've spent ~$0.62 on this pipeline in the
+  last 24 hours, approaching your configured budget of $0.75 - continue
+  anyway?", and wait for a yes.
+- **At or past 100% of budget** - say so explicitly and suggest trimming
+  scope (fewer wildcard types, or a lower grab count via
+  `confirm_run_params.py`) rather than silently running at full scale.
+- **Below 80%** - no need to mention it, proceed as normal.
 
 ## Phase 0.5 - Confirm run parameters
 
@@ -164,19 +196,32 @@ artist/track has no recommendation judgment to configure.
 
 ## Phase 1 - Recommend (agents spawned together, set driven by Phase 0.5)
 
-Spawn one Agent (`subagent_type: general-purpose`) per type Phase 0.5
-included, all in a single message so they run in parallel. A type Phase 0.5
-excluded is simply not spawned this run - it isn't replaced by an extra
-agent of another type, so a smaller raw candidate pool for that run is
-expected and fine.
+Up to **4** agents this phase now, not one per type - the 5 wildcard angles
+consolidate into at most 2 spawns (see below), since each extra spawn pays
+fixed per-agent overhead on top of whatever context it's given. All agents
+run in a single message so they execute in parallel. A type Phase 0.5
+excluded simply isn't asked for anywhere - it isn't replaced by an extra
+angle elsewhere, so a smaller raw candidate pool for that run is expected
+and fine.
 
-Every type below is grounded in a **taste context**: the `library_summary.py`
-output when Phase 0.5's library mode is `existing` (today's behavior,
-unchanged), or Phase 0.5's `seed_taste` text when library mode is `new`. Pass
-whichever one applies into each agent's prompt in place of the other.
+Every type below is grounded in a **taste context** - but not the same one
+for every agent, since most types only need to know WHICH ARTISTS are
+already owned, not the full discography:
+- **Light taste context** (owned-taste, most-played, and every wildcard angle
+  except deep-cuts): the `library_summary.py --artists-only` output (existing
+  mode) or Phase 0.5's `seed_taste` text (new mode). Recommending stylistically
+  similar new material doesn't need album-level detail - the agent already
+  knows a familiar artist's style from its own knowledge; the artist list is
+  only there so it doesn't re-suggest someone already owned.
+- **Full taste context** (wildcard-deep-cuts only): the full `library_summary.py`
+  output (existing mode) or `seed_taste` (new mode) - this angle's whole job
+  is picking deep cuts from an owned artist's back catalog, so it needs to
+  know which albums are owned.
+Pass whichever taste context applies (light vs. full, existing vs. new) into
+each agent's prompt in place of the other - never both.
 
 If Phase 0's `read_recent_suggestions()` call returned anything, embed that
-list in every Phase 1 agent's prompt too, alongside the taste context, with
+list in every Phase 1 agent's prompt too, alongside its taste context, with
 an instruction like: "the following tracks were already suggested in a
 recent run - don't recommend them again unless you have a genuinely strong
 reason to." This is advisory, not a hard exclusion like the owned-library
@@ -193,10 +238,12 @@ not to see it recommended again." These artists came from `remove_music.py`,
 where removing an artist optionally blacklists them going forward.
 
 If Phase 0's cutoff-year check returned a value, embed it in every Phase 1
-agent's prompt **except the wildcard-different-era agent** (its whole job is
+agent's prompt **except the different-era angle** (its whole job is
 deliberately surfacing an older decade - a cutoff would fight its own
-purpose). Frame it as advisory, not a hard rule like the blacklist above - an
-agent can't reliably verify an artist's exact debut year from its own
+purpose; if different-era is folded into the wildcard-light agent below,
+scope the exclusion to just that angle's section of the prompt, not the
+whole agent). Frame it as advisory, not a hard rule like the blacklist above
+- an agent can't reliably verify an artist's exact debut year from its own
 knowledge, so overblocking a real match is worse than the occasional miss:
 "lean away from recommending an artist you believe debuted before {year},
 unless they're a well-known act still actively releasing new music - when
@@ -204,83 +251,92 @@ you're not confident either way, it's fine to include them anyway." This
 exists because the user found some past recommendations skewed toward older
 artists they'd rather not add more of.
 
-The 7 types, each keeping its original angle:
+The 7 types, now spawned as at most 4 agents:
 
-1. **Owned-taste agent** (model: **haiku**) - given the taste context
+1. **Owned-taste agent** (model: **haiku**) - given the light taste context
    embedded directly in its prompt (not re-derived by scanning files itself,
    which is what would blow up its context), ask for tracks that fit it. In
-   `existing` mode, also exclude anything already in that owned-library
-   list; in `new` mode there's nothing owned yet to exclude, so skip that
-   part and just ask for a good starter set matching the stated genres/
-   artists.
+   `existing` mode, also exclude anything already in that owned-artist list;
+   in `new` mode there's nothing owned yet to exclude, so skip that part and
+   just ask for a good starter set matching the stated genres/artists.
 2. **Most-played agent** (model: **haiku**, skip if Phase 0's
    `navidrome_top.py` call failed, Phase 0.5 excluded it, or library mode is
    `new` - a new library has no play history yet to draw from) - given the
-   `navidrome_top.py` output embedded in its prompt, ask for tracks similar
-   to the heaviest rotation that aren't already in the owned-library summary
-   (embed that too, for the dedup check).
-3-7. **Five wildcard-discovery agents** (model: **haiku**, spawned as
-   separate Agent calls, one per included angle) - each gets the taste
-   context (so it doesn't recommend what's already owned, or - in `new`
-   mode - so it stays grounded in the stated genres/artists) and a
-   *distinct* discovery angle so the included ones don't converge on the
-   same obvious picks: (a) adjacent/neighboring genres, (b) deep cuts and
-   B-sides from artists already owned (the stated seed artists, in `new`
-   mode), (c) artists that influenced or are commonly cited alongside owned
-   artists (the seed artists/genres, in `new` mode), (d) currently trending
-   in the same scene, (e) a different era/decade of the same genres owned
-   (the seed genres, in `new` mode). Tell each of them explicitly: it's fine
-   to include a track you're not 100% certain exists - don't spend effort
-   verifying, that happens later.
+   `navidrome_top.py` output and the light taste context (for the dedup
+   check) embedded in its prompt, ask for tracks similar to the heaviest
+   rotation that aren't already owned.
+3. **Wildcard-light agent** (model: **haiku**, one spawn covering every
+   included angle from {adjacent-genres, influencer-adjacent, trending,
+   different-era} as clearly labeled sections within a single prompt, not
+   separate agents) - given the light taste context, ask for a *distinct*
+   discovery angle per section so the included ones don't converge on the
+   same obvious picks: (a) adjacent/neighboring genres, (b) artists that
+   influenced or are commonly cited alongside owned artists (seed
+   artists/genres, in `new` mode), (c) currently trending in the same scene,
+   (d) a different era/decade of the same genres owned (seed genres, in
+   `new` mode). Skip this agent entirely if Phase 0.5 excluded all four.
+4. **Wildcard-deep-cuts agent** (model: **haiku**, spawned separately from
+   wildcard-light because it needs the heavier full taste context) - deep
+   cuts and B-sides from artists already owned (the stated seed artists, in
+   `new` mode). Skip if Phase 0.5 excluded it.
+Tell agents 3 and 4 explicitly: it's fine to include a track you're not 100%
+certain exists - don't spend effort verifying, that happens later.
 
 **Sizing the asks:** when Phase 0.5 has neither a desired count nor a grab
 count (the default, same as today), ask for the fixed counts this pipeline
-has always used - 8 for owned-taste, 8 for most-played, 10 for each
-included wildcard angle.
+has always used - 8 for owned-taste, 8 for most-played, 10 for each included
+wildcard angle (so wildcard-light asks for 10 per included section, not 10
+total).
 
 Otherwise, work out a total raw-candidate target first, then split it evenly
-across however many types are included this run:
+across however many types are included this run (still one share per type,
+even though several types now land in the same agent call):
 - If Phase 0.5 has a grab count, that number *is* the raw-candidate target -
   use it directly instead of estimating one.
 - Otherwise, if Phase 0.5 has a desired count but no grab count, estimate
   the target as roughly 2-3x the desired count - headroom for Phase 2's
   dedup/owned/fabrication filtering.
 
-If a type's share of that target would mean asking a single agent for an
-unreasonably long list, spawn more than one agent for that type instead,
-each covering part of the share - the same "spawn N agents to match the
-workload" pattern Phase 3 uses when it fans the fetch step out into blocks
-of 5, applied here to matching the raw-candidate target instead of a fixed
-list length.
+If a type's share of that target would mean asking for an unreasonably long
+list from one agent, spawn an extra agent covering just the overflow instead
+- the same "spawn N agents to match the workload" pattern Phase 3 uses when
+it fans the fetch step out into blocks of 5, applied here to matching the
+raw-candidate target instead of a fixed list length. This is the only reason
+Phase 1 should ever exceed 4 agents.
 
 Log the batch after all agents return (`<N>` is however many agents actually
 spawned this run):
 ```
 python -c "import music_log; music_log.log_event('<batch_id>', 'recommend', 'generated', query='agents=<N>', note='model=haiku xN')"
 ```
-Also log each agent's usage - every Agent call's result includes a usage
-report (`subagent_tokens`, `duration_ms`); log one row per agent that
-actually ran, with its own role name (an excluded type never ran, so it has
-nothing to log):
+Also log this phase's exact agent cost - run this ONCE, after every Phase 1
+agent has returned, not once per agent. It finds every subagent transcript
+Claude Code wrote for this session that hasn't been logged yet (one per
+agent that actually ran - an excluded type never ran, so it has nothing to
+find), prices each one from its own real input/output/cache token usage, and
+writes one row per agent to the exact-cost DB:
 ```
-python -c "import music_log; music_log.log_agent_usage('<batch_id>', 'phase1_recommend', 'owned-taste', 'haiku', <tokens>, <duration_ms>)"
-python -c "import music_log; music_log.log_agent_usage('<batch_id>', 'phase1_recommend', 'most-played', 'haiku', <tokens>, <duration_ms>)"
-python -c "import music_log; music_log.log_agent_usage('<batch_id>', 'phase1_recommend', 'wildcard-adjacent-genres', 'haiku', <tokens>, <duration_ms>)"
+cd C:\code\Music && python log_agent_costs.py --batch <batch_id> --phase phase1_recommend
 ```
-(one call per agent that ran, `agent_role` naming the angle it covered, same
-pattern for whichever other wildcards were included - and, if a type was
-split across multiple agents to hit a scaled-up target, one call per agent
-with the same `agent_role`)
+It prints one line per agent it just logged (role, model, exact cost) plus a
+phase total - relay that to the user if they're curious about cost, but
+don't block the run on it. A failure here (e.g. the subagents directory
+couldn't be found) is worth mentioning, not a run failure - the
+recommendations themselves are unaffected either way.
 
 ## Phase 2 - Merge and rank (1 agent)
 
 Spawn one Agent (`subagent_type: general-purpose`, model: **sonnet** - this
 step needs real judgment, not mechanical execution) with all the raw lists
-plus the owned-library summary embedded in its prompt. Ask it to:
-- Drop anything already owned (case/whitespace-insensitive artist+title
-  match against the owned-library summary). In a `new`-library-mode run
-  there's no owned-library summary to check against, so this is naturally a
-  no-op - nothing gets dropped here.
+plus the owned-artist list embedded in its prompt. Use the same
+`library_summary.py --artists-only` output from Phase 0 here, not the full
+dump - this check only ever matched on artist anyway (the library summary
+has no track titles to match a title against), so the full album detail
+added nothing but tokens. Ask it to:
+- Drop anything by an already-owned artist (case/whitespace-insensitive match
+  against the owned-artist list). In a `new`-library-mode run there's no
+  owned-artist list to check against, so this is naturally a no-op - nothing
+  gets dropped here.
 - Drop anything by a blacklisted artist (case-insensitive), if Phase 0 found
   any - a backstop in case a Phase 1 agent missed its hard-exclusion
   instruction, not the primary enforcement of it.
@@ -305,9 +361,9 @@ plus the owned-library summary embedded in its prompt. Ask it to:
   the requested count - don't pad the list with weak filler to hit the
   number.
 
-Log this agent's usage the same way as Phase 1:
+Log this phase's exact agent cost the same way as Phase 1:
 ```
-python -c "import music_log; music_log.log_agent_usage('<batch_id>', 'phase2_merge', 'merge-rank', 'sonnet', <tokens>, <duration_ms>)"
+cd C:\code\Music && python log_agent_costs.py --batch <batch_id> --phase phase2_merge
 ```
 
 Log the merged list itself too, right after Phase 2 returns and before the
@@ -365,19 +421,20 @@ matches internally - its `--selftest` documents the exact failure modes it
 guards against - but a second look is cheap insurance). Summarize all block
 reports together for the user in one short message.
 
-Log each block agent's usage the same way as the earlier phases (`phase` =
-`phase3_fetch`, `agent_role` = e.g. `block-1`):
+Log this phase's exact agent cost the same way as the earlier phases, once
+after every block agent has returned (not once per block):
 ```
-python -c "import music_log; music_log.log_agent_usage('<batch_id>', 'phase3_fetch', 'block-1', 'haiku', <tokens>, <duration_ms>)"
+cd C:\code\Music && python log_agent_costs.py --batch <batch_id> --phase phase3_fetch
 ```
 
 ## Dashboard
 
 `python dashboard.py` regenerates the dashboard HTML file (path configurable
-via `config.py` / `MUSIC_DASHBOARD_PATH`) from the track and agent-usage
-logs - batches, tracks added/duplicate/failed, and estimated cost/tokens per
-agent. Mention it's available after a run; only actually run it if the user
-asks to see it.
+via `config.py` / `MUSIC_DASHBOARD_PATH`) from the track log and both
+agent-cost sources - batches, tracks added/duplicate/failed, and an exact
+per-agent cost breakdown per batch (plus a lifetime total) from
+`log_agent_costs.py`'s DB. Mention it's available after a run; only actually
+run it if the user asks to see it.
 
 ## If something still looks wrong
 

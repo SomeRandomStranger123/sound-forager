@@ -126,6 +126,24 @@
   <p class="empty">No confident discography match found.</p>
   <a class="btn secondary" href="{{ url_for('artist_page') }}">Back</a>
   {% endif %}
+{% elif job.status == 'done' and job.kind == 'import_check' %}
+  {% if job.result and job.result.queries %}
+  <h2>{{ job.result.owned|length }} already owned, {{ job.result.missing|length }} missing</h2>
+  {% if job.result.missing %}
+  <p class="subtitle">These will be fetched via yt-dlp before the playlist is built:</p>
+  <ul>
+    {% for q in job.result.missing %}<li>{{ q }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  <form method="post" action="{{ url_for('import_playlist_fetch') }}">
+    <input type="hidden" name="check_job_id" value="{{ job.id }}">
+    <button type="submit">{% if job.result.missing %}Fetch {{ job.result.missing|length }} track(s) &amp; build playlist{% else %}Build playlist{% endif %}</button>
+    <a class="btn secondary" href="{{ url_for('import_playlist_page') }}">Cancel</a>
+  </form>
+  {% else %}
+  <p class="empty">No usable tracks found in that CSV.</p>
+  <a class="btn secondary" href="{{ url_for('import_playlist_page') }}">Back</a>
+  {% endif %}
 {% elif job.status in ('done', 'error') %}
   <a class="btn secondary" href="{{ job.return_url or url_for('home') }}">Back</a>
 {% endif %}

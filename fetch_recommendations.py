@@ -46,10 +46,15 @@ YTDLP_TIMEOUT = 180                    # Seconds to wait on any single yt-dlp ca
 MAX_DURATION_SECONDS = 15 * 60         # A "song" this long is almost always a full album/mix upload, not the track itself.
 MAX_WORKERS = 4                        # Concurrent yt-dlp downloads - network-bound, not CPU-bound.
 
-_QUOTE_CHARS = str.maketrans({"’": "'", "‘": "'", "�": "'"})  # curly quotes + undecodable-byte marker
+_QUOTE_CHARS = str.maketrans("", "", "'’‘\"“”�")  # straight/curly quotes, mojibake marker - dropped entirely
 
 
-# Lowercase, strip, and normalize quote characters for fuzzy comparison.
+# Lowercase, strip, and drop quote characters for fuzzy comparison - stylistic
+# quoting varies release-to-release (a query's 'G' vs. a candidate's "G", or a
+# contraction like "Nuthin'" vs "Nuthin") and otherwise costs real matches
+# just enough fuzzy ratio to miss the 0.85 floor. Real bug: "Nothing but a 'G'
+# Thang" vs. the actual "Nuthin' But A "G" Thang" scored 0.826 with the quotes
+# left in, comfortably over 0.85 once they're dropped.
 def _normalize(text):
     return (text or "").lower().strip().translate(_QUOTE_CHARS)
 
@@ -404,6 +409,13 @@ def _selftest():
     assert _duration_ok("4464") is False  # the actual Mystic Stylez mishap, ~74 minutes
     assert _duration_ok("NA") is True  # unknown duration shouldn't block an otherwise-good match
     assert _duration_ok(None) is True
+    # Real bug #5: "Dr. Dre - Nothing but a 'G' Thang" missed its own official
+    # upload - "Nuthin' But A "G" Thang" (mixed straight-quote styles around
+    # the G) scored 0.826 with quotes left in the fuzzy ratio, just under the
+    # 0.85 floor. Dropping quote characters entirely (not just unifying curly
+    # ones) brings it comfortably over.
+    assert _title_match_score("Nothing but a 'G' Thang", 'Nuthin’ But A "G" Thang') >= 0.85
+    assert _match_score("Dr. Dre", "Dr. Dre") == 1.0
     print("All self-tests passed.")
 
 

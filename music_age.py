@@ -55,7 +55,7 @@ from datetime import datetime
 
 import artist_info
 import config
-import organize_new_music as organizer  # only used for its ITUNES_SEARCH_URL constant
+import organize_new_music as organizer  # ITUNES_SEARCH_URL, plus write_album_year_if_missing below
 
 # Set global variables - rate limits applied only on an actual cache miss
 MUSICBRAINZ_SLEEP_SECONDS = 1.0  # MusicBrainz's own API etiquette asks for ~1 request/second.
@@ -182,15 +182,28 @@ def _itunes_album_lookup(artist, album):
     return _best_album_match_year(artist, album, data.get("results") or [])
 
 
-# An artist's debut year, backed by the persistent cache. A cache hit (including a previously-
-# confirmed "unknown") returns immediately - no network call, no sleep. A cache miss makes one
-# real MusicBrainz call (via artist_info.get_artist_start_year), caches whatever it finds (even
-# None) tagged source="api", sleeps MUSICBRAINZ_SLEEP_SECONDS, then returns.
-def get_artist_debut_year(artist_name):
+# Whether a cache entry should trigger a fresh lookup: always true for a genuine gap (key
+# absent), and also true for an "ai" entry when `upgrade_ai` is set - that's the "grab it all"
+# path, letting a real MusicBrainz/iTunes call replace an unverified AI guess. An "api" entry
+# never needs a fresh lookup either way - verified data is never re-fetched or overwritten.
+def _needs_lookup(section, key, upgrade_ai):
+    if key not in section:
+        return True
+    return upgrade_ai and _entry_source(section[key]) == "ai"
+
+
+# An artist's debut year, backed by the persistent cache. A cache hit on an "api" entry
+# (including a previously-confirmed "unknown") returns immediately - no network call, no sleep.
+# A cache hit on an "ai" entry also returns immediately unless `upgrade_ai=True`, in which case
+# it's treated like a miss so a real lookup can replace the guess. A genuine miss makes one real
+# MusicBrainz call (via artist_info.get_artist_start_year), caches whatever it finds (even None)
+# tagged source="api" (overwriting any prior "ai" entry), sleeps MUSICBRAINZ_SLEEP_SECONDS, then
+# returns.
+def get_artist_debut_year(artist_name, upgrade_ai=False):
     key = _normalize(artist_name)
     with _cache_lock:
         cache = _load_cache()
-        if key in cache["artists"]:
+        if not _needs_lookup(cache["artists"], key, upgrade_ai):
             return _entry_year(cache["artists"][key])
 
     # Real network call happens outside the lock - it can take a few seconds and shouldn't
@@ -205,14 +218,15 @@ def get_artist_debut_year(artist_name):
     return year
 
 
-# An album's release year, backed by the same persistent cache. Same cache-hit-is-instant,
+# An album's release year, backed by the same persistent cache. Same cache-hit-is-instant
+# (subject to the same `upgrade_ai` "ai entries aren't a real hit" rule),
 # cache-miss-hits-the-network-then-sleeps shape as get_artist_debut_year above, just against
 # the iTunes Search API and ITUNES_SLEEP_SECONDS instead.
-def get_album_release_year(artist_name, album_name):
+def get_album_release_year(artist_name, album_name, upgrade_ai=False):
     key = _album_key(artist_name, album_name)
     with _cache_lock:
         cache = _load_cache()
-        if key in cache["albums"]:
+        if not _needs_lookup(cache["albums"], key, upgrade_ai):
             return _entry_year(cache["albums"][key])
 
     year = _itunes_album_lookup(artist_name, album_name)
@@ -221,6 +235,11 @@ def get_album_release_year(artist_name, album_name):
         cache = _load_cache()
         cache["albums"][key] = {"year": year, "source": "api"}
         _save_cache()
+    # Also write the year onto the actual track files, additive-only (see
+    # organizer.write_album_year_if_missing) - only reached on a genuine fresh lookup, never
+    # on a cache hit or an AI-recalled year, so real file tags only ever get a verified answer.
+    if year is not None:
+        organizer.write_album_year_if_missing(os.path.join(config.LIBRARY_DIR, artist_name, album_name), year)
     time.sleep(ITUNES_SLEEP_SECONDS)
     return year
 
@@ -310,26 +329,54 @@ def record_ai_results(artist_years, album_years):
     return written
 
 
+# Remove one artist's cached debut-year entry entirely (whatever its source), turning it back
+# into a genuine gap so the next MusicBrainz/AI lookup will re-fill it. For when a cached
+# answer (verified or AI-guessed) turns out to be wrong and needs a redo, possibly via a
+# different source than the one that produced it. Returns whether anything was actually removed.
+def clear_artist_entry(artist_name):
+    key = _normalize(artist_name)
+    with _cache_lock:
+        cache = _load_cache()
+        removed = cache["artists"].pop(key, None) is not None
+        if removed:
+            _save_cache()
+    return removed
+
+
+# Same idea as clear_artist_entry, for one album's cached release-year entry.
+def clear_album_entry(artist_name, album_name):
+    key = _album_key(artist_name, album_name)
+    with _cache_lock:
+        cache = _load_cache()
+        removed = cache["albums"].pop(key, None) is not None
+        if removed:
+            _save_cache()
+    return removed
+
+
 # Walk `artist_albums` (a list of (artist_name, [album_name, ...]) tuples - the same shape
-# webapp.py's library page already builds) and look up whatever isn't cached yet, for
-# `kinds` (a subset of {"artists", "albums"} - lets each Library-page button refresh just its
-# own source instead of always doing both together). Meant to run as a background job (see
-# webapp.py's start_job/JOBS) since a full pass over ~205 artists takes minutes purely from the
-# rate-limit sleeps above, never as part of a normal page request. Reports one line per fresh
-# lookup (skips silently over anything already cached) via `progress` - a plain callable, so
-# this plugs straight into a job's redirected print() without needing to know about jobs at all.
-def populate_cache(artist_albums, kinds=("artists", "albums"), progress=print):
+# webapp.py's library page already builds) and look up whatever needs it, for `kinds` (a subset
+# of {"artists", "albums"} - lets each Library-page button refresh just its own source instead
+# of always doing both together). By default only fills genuine gaps; with `upgrade_ai=True`
+# ("grab it all"), an existing "ai"-sourced entry is treated as needing a lookup too, so a real
+# MusicBrainz/iTunes call can replace the guess - an "api" entry is still never touched either
+# way. Meant to run as a background job (see webapp.py's start_job/JOBS) since a full pass over
+# ~205 artists takes minutes purely from the rate-limit sleeps above, never as part of a normal
+# page request. Reports one line per fresh lookup (skips silently over anything not needing one)
+# via `progress` - a plain callable, so this plugs straight into a job's redirected print()
+# without needing to know about jobs at all.
+def populate_cache(artist_albums, kinds=("artists", "albums"), progress=print, upgrade_ai=False):
     looked_up_artists = looked_up_albums = already_cached = 0
 
     for artist, albums in artist_albums:
         # Check the cache dict directly (not the cached_*_year() accessors above - those
-        # return None for BOTH "not yet looked up" and "confirmed unknown", and only the
-        # former should trigger a fresh, rate-limited lookup here).
+        # return None for BOTH "not yet looked up" and "confirmed unknown", and only a genuine
+        # need-a-lookup case per _needs_lookup should trigger a fresh, rate-limited call here).
         if "artists" in kinds:
             with _cache_lock:
-                artist_is_fresh = _normalize(artist) not in _load_cache()["artists"]
-            if artist_is_fresh:
-                year = get_artist_debut_year(artist)
+                artist_needs_lookup = _needs_lookup(_load_cache()["artists"], _normalize(artist), upgrade_ai)
+            if artist_needs_lookup:
+                year = get_artist_debut_year(artist, upgrade_ai=upgrade_ai)
                 progress(f"Artist debut year: {artist} -> {year if year is not None else 'unknown'}")
                 looked_up_artists += 1
             else:
@@ -338,9 +385,9 @@ def populate_cache(artist_albums, kinds=("artists", "albums"), progress=print):
         if "albums" in kinds:
             for album in albums:
                 with _cache_lock:
-                    album_is_fresh = _album_key(artist, album) not in _load_cache()["albums"]
-                if album_is_fresh:
-                    year = get_album_release_year(artist, album)
+                    album_needs_lookup = _needs_lookup(_load_cache()["albums"], _album_key(artist, album), upgrade_ai)
+                if album_needs_lookup:
+                    year = get_album_release_year(artist, album, upgrade_ai=upgrade_ai)
                     progress(f"  Album release year: {artist} - {album} -> {year if year is not None else 'unknown'}")
                     looked_up_albums += 1
                 else:
@@ -465,6 +512,78 @@ def _selftest():
         assert cached_artist_debut_year("Cached Artist") == 1994  # untouched - AI can't overwrite api data
         assert cached_album_release_year("New Artist", "New Artist Album") == 2020
         assert cached_album_release_source("New Artist", "New Artist Album") == "ai"
+
+        # upgrade_ai=True treats an existing "ai" entry as needing a fresh lookup (to replace
+        # the guess with a verified answer) but still never touches an "api" entry - the
+        # network stand-ins below must fire for New Artist (currently ai) but never for
+        # Cached Artist (currently api).
+        real_get_start_year_ug, real_itunes_lookup_ug = artist_info.get_artist_start_year, globals()["_itunes_album_lookup"]
+        artist_info.get_artist_start_year = lambda _name: 2021
+        globals()["_itunes_album_lookup"] = lambda _artist, _album: 2022
+        try:
+            assert get_artist_debut_year("New Artist", upgrade_ai=True) == 2021  # ai entry upgraded
+            assert cached_artist_debut_source("New Artist") == "api"
+            assert get_artist_debut_year("Cached Artist", upgrade_ai=True) == 1994  # api entry untouched
+            assert get_album_release_year("New Artist", "New Artist Album", upgrade_ai=True) == 2022
+            assert cached_album_release_source("New Artist", "New Artist Album") == "api"
+            assert get_album_release_year("Cached Artist", "Cached Album", upgrade_ai=True) == 2001  # api untouched
+        finally:
+            artist_info.get_artist_start_year = real_get_start_year_ug
+            globals()["_itunes_album_lookup"] = real_itunes_lookup_ug
+
+        # populate_cache(upgrade_ai=True) re-looks-up ai-tagged (and genuinely missing) entries
+        # but skips api-tagged ones - same "only ai gets upgraded" contract, applied in bulk.
+        cache = _load_cache()
+        cache["artists"]["upgrade me"] = {"year": 1980, "source": "ai"}
+        _save_cache()
+        artist_info.get_artist_start_year = lambda _name: 1985
+        globals()["_itunes_album_lookup"] = _boom  # kinds=("artists",) below - must never be reached
+        try:
+            progress_lines_ug = []
+            result_ug = populate_cache(
+                [("Cached Artist", []), ("Upgrade Me", [])], kinds=("artists",),
+                progress=progress_lines_ug.append, upgrade_ai=True,
+            )
+            assert result_ug["artists_looked_up"] == 1  # only "Upgrade Me" (ai) needed a fresh call
+            assert result_ug["already_cached"] == 1      # "Cached Artist" (api) was left alone
+            assert cached_artist_debut_year("Upgrade Me") == 1985
+            assert cached_artist_debut_source("Upgrade Me") == "api"
+        finally:
+            artist_info.get_artist_start_year = real_get_start_year_ug
+            globals()["_itunes_album_lookup"] = real_itunes_lookup_ug
+
+        # clear_artist_entry/clear_album_entry remove a cache entry entirely regardless of its
+        # source, turning it back into a genuine gap, and report whether anything was removed.
+        assert clear_artist_entry("Upgrade Me") is True
+        assert cached_artist_debut_source("Upgrade Me") is None
+        assert clear_artist_entry("Upgrade Me") is False  # already gone - nothing to remove
+        assert clear_album_entry("New Artist", "New Artist Album") is True
+        assert cached_album_release_source("New Artist", "New Artist Album") is None
+        assert clear_album_entry("Nobody", "Nothing") is False
+
+        # A genuine (non-cached) album lookup also writes the year onto the real track files,
+        # additive-only, via organizer.write_album_year_if_missing - stubbed out here so the
+        # test never touches real disk or the real library, and time.sleep is stubbed too so
+        # this doesn't actually wait out ITUNES_SLEEP_SECONDS.
+        real_write, real_sleep = organizer.write_album_year_if_missing, time.sleep
+        write_calls = []
+        organizer.write_album_year_if_missing = lambda path, year: write_calls.append((path, year))
+        time.sleep = lambda _seconds: None
+        globals()["_itunes_album_lookup"] = lambda _artist, _album: 2015
+        try:
+            assert get_album_release_year("Fresh Artist", "Fresh Album") == 2015
+            assert len(write_calls) == 1
+            assert write_calls[0][1] == 2015
+            assert write_calls[0][0].endswith(os.path.join("Fresh Artist", "Fresh Album"))
+
+            # A confirmed-unknown lookup (year is None) must NOT try to write anything.
+            globals()["_itunes_album_lookup"] = lambda _artist, _album: None
+            assert get_album_release_year("Fresh Artist", "Unknown Album") is None
+            assert len(write_calls) == 1  # unchanged
+        finally:
+            organizer.write_album_year_if_missing = real_write
+            time.sleep = real_sleep
+            globals()["_itunes_album_lookup"] = real_itunes_lookup
 
     config.AGE_CACHE_PATH = real_cache_path
     _cache = real_cache

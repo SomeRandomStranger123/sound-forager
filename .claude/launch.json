@@ -4,8 +4,8 @@
     {
       "name": "music-webapp",
       "runtimeExecutable": "python",
-      "runtimeArgs": ["webapp.py"],
-      "port": 5000
+      "runtimeArgs": ["webapp.py", "--port", "5051"],
+      "port": 5051
     }
   ]
 }

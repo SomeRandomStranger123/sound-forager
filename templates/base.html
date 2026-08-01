@@ -5,31 +5,51 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Music{% endblock %} - Music Pipeline</title>
 <style>
+  /* Redesigned visual system for this clone (SomeRandomStranger123, 7/31/2026) - a sky-blue,
+     Material/Navidrome-inspired palette driven entirely by CSS custom properties, so light and
+     dark mode (OS-driven via prefers-color-scheme, no toggle) just swap the :root variable block
+     below rather than duplicating rules. Elevation is done with soft, large-radius box-shadows
+     (--shadow-card) instead of borders/flat fills, to give cards a lifted look. Layout is a fixed
+     224px-wide left sidebar nav (position: fixed, full viewport height) with the page content
+     offset past it via body > .wrap's margin-left, instead of the original's top nav bar. */
   :root {
     color-scheme: light;
-    --surface-1:      #fcfcfb;
-    --page:           #f9f9f7;
-    --text-primary:   #0b0b0b;
-    --text-secondary: #52514e;
-    --text-muted:     #898781;
-    --gridline:       #e1e0d9;
-    --border:         rgba(11,11,11,0.10);
-    --accent:         #2a78d6;
-    --accent-dark:    #3987e5;
-    --danger:         #c0392b;
+    --surface-1:      #ffffff;
+    --surface-2:      #f4f6f9;
+    --page:           #eef1f5;
+    --text-primary:   #10141a;
+    --text-secondary: #4d5561;
+    --text-muted:     #868d99;
+    --gridline:       #e2e6ec;
+    --border:         rgba(16,20,26,.10);
+    --accent:         #1f7ae6;
+    --accent-dark:    #1f7ae6;
+    --danger:         #d6423c;
+    --accent-tint:    #e5f1fd;
+    --danger-tint:    #fbe8e7;
+    --success:        #128a5e;
+    --success-tint:   #e1f5ec;
+    --shadow-card: 0 1px 2px rgba(16,20,30,.06), 0 14px 32px -18px rgba(16,20,30,.24);
   }
   @media (prefers-color-scheme: dark) {
     :root {
       color-scheme: dark;
-      --surface-1:      #1a1a19;
-      --page:           #0d0d0d;
-      --text-primary:   #ffffff;
-      --text-secondary: #c3c2b7;
-      --text-muted:     #898781;
-      --gridline:       #2c2c2a;
-      --border:         rgba(255,255,255,0.10);
-      --accent:         #3987e5;
-      --accent-dark:    #3987e5;
+      --surface-1:      #1b1c21;
+      --surface-2:      #24262d;
+      --page:           #0e0f12;
+      --text-primary:   #f5f6f8;
+      --text-secondary: #b6bac2;
+      --text-muted:     #787d88;
+      --gridline:       #2b2d34;
+      --border:         rgba(255,255,255,.08);
+      --accent:         #4fb3f6;
+      --accent-dark:    #4fb3f6;
+      --danger:         #f0685f;
+      --accent-tint:    #1a2c3d;
+      --danger-tint:    #3a221f;
+      --success:        #57cc9b;
+      --success-tint:   #163229;
+      --shadow-card: 0 1px 2px rgba(0,0,0,.4), 0 18px 36px -20px rgba(0,0,0,.6);
     }
   }
   * { box-sizing: border-box; }
@@ -39,104 +59,245 @@
     color: var(--text-primary);
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   }
-  .wrap { max-width: 900px; margin: 0 auto; padding: 24px 24px 64px; }
+  body > .wrap { max-width: 1100px; margin: 0 auto; padding: 24px 24px 64px; margin-left: 224px; }
   nav {
-    border-bottom: 1px solid var(--border);
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 224px;
+    height: 100vh;
+    overflow-y: auto;
     background: var(--surface-1);
+    border-right: 1px solid var(--border);
   }
-  nav .wrap { max-width: 900px; padding: 0 24px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-  nav a {
-    display: inline-block;
-    padding: 14px 12px;
+  nav .wrap { max-width: none; padding: 16px 12px; display: flex; flex-direction: column; flex-wrap: wrap; gap: 4px; align-items: stretch; }
+  nav a, nav summary {
+    display: flex;
+    width: 100%;
+    padding: 8px 16px;
     color: var(--text-secondary);
     text-decoration: none;
-    font-size: 14px;
-    font-weight: 500;
-    border-bottom: 2px solid transparent;
+    font-size: 13.5px;
+    font-weight: 600;
+    border-radius: 8px;
+    cursor: pointer;
+    list-style: none;
+    transition: background 150ms ease, color 150ms ease;
   }
-  nav a:hover { color: var(--text-primary); }
-  nav a.active { color: var(--text-primary); border-bottom-color: var(--accent); }
-  h1 { font-size: 22px; margin: 0 0 4px; }
-  h2 { font-size: 15px; margin: 28px 0 12px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.03em; }
-  p.subtitle { color: var(--text-secondary); font-size: 14px; margin: 0 0 24px; }
+  nav summary::-webkit-details-marker { display: none; }
+  nav a:hover, nav summary:hover { background: var(--accent-tint); color: var(--accent); }
+  nav a.active, nav summary.active { background: var(--accent-tint); color: var(--accent); }
+  /* named dropdown for a group of related actions/pages; <details> gives free open/close + keyboard support with no JS.
+     Used both by nav's grouped links and by the Library page's "Refresh" action menu. */
+  details.nav-menu { position: relative; }
+  details.nav-menu summary::after { content: ' \25BE'; font-size: 11px; }
+  details.nav-menu[open] summary::after { content: ' \25B4'; }
+  .nav-menu-panel {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    min-width: 220px;
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: var(--shadow-card);
+    padding: 8px;
+    margin-top: 4px;
+  }
+  .nav-menu-panel a { padding: 8px 12px; border-radius: 999px; }
+  /* the sidebar's own dropdowns are accordions, not flyouts - override the shared
+     .nav-menu-panel flyout styling above just for nav's copy (Library's Refresh menu keeps flying out) */
+  nav .nav-menu-panel {
+    position: static;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: none;
+    border: none;
+    box-shadow: none;
+    padding: 4px 0 4px 16px;
+    margin-top: 0;
+  }
+  nav .nav-menu-panel a { padding: 8px 12px; border-radius: 8px; }
+  .nav-menu-panel a.active { background: var(--accent-tint); color: var(--accent); }
+  .nav-menu-panel form.inline { display: block; }
+  .nav-menu-panel button {
+    display: block;
+    width: 100%;
+    text-align: left;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 8px 12px;
+    margin: 0;
+    border: none;
+    border-radius: 999px;
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: background 150ms ease, color 150ms ease;
+  }
+  .nav-menu-panel button:hover { background: var(--accent-tint); color: var(--accent); }
+  body { font-size: 14px; font-weight: 400; line-height: 1.55; }
+  h1 { font-size: 32px; font-weight: 700; letter-spacing: -0.02em; margin: 0 0 4px; }
+  h2 { font-size: 12px; font-weight: 700; margin: 32px 0 12px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.05em; }
+  p.subtitle { color: var(--text-secondary); font-size: 13.5px; margin: 0 0 24px; }
   .card {
     background: var(--surface-1);
     border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 18px 20px;
+    border-radius: 12px;
+    box-shadow: var(--shadow-card);
+    padding: 16px 20px;
     margin-bottom: 16px;
   }
   .stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 24px; }
-  .stat-tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; }
-  .stat-label { font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; }
-  .stat-value { font-size: 26px; font-weight: 600; font-variant-numeric: proportional-nums; }
+  .stat-tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-card); padding: 16px 18px; transition: background 150ms ease; }
+  .stat-tile:hover { background: var(--surface-2); }
+  .stat-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); margin-bottom: 8px; }
+  .stat-value { font-size: 34px; font-weight: 800; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
   .stat-sub { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--gridline); vertical-align: top; }
-  th { color: var(--text-secondary); font-weight: 600; font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; line-height: 1.55; background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-card); overflow: hidden; }
+  th, td { text-align: left; padding: 12px 16px; border-bottom: 1px solid var(--gridline); vertical-align: top; }
+  th { color: var(--text-muted); font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; background: none; }
   tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: var(--surface-2); }
   .table-scroll { overflow-x: auto; }
-  .empty { color: var(--text-muted); font-size: 13px; }
-  label { display: block; font-size: 13px; color: var(--text-secondary); margin: 14px 0 6px; }
+  .empty { color: var(--text-muted); font-size: 13.5px; }
+  label { display: block; font-size: 11.5px; font-weight: 600; color: var(--text-secondary); margin: 16px 0 8px; }
   label:first-child { margin-top: 0; }
   input[type=text], input[type=number], textarea, select {
     width: 100%;
     font: inherit;
     font-size: 14px;
-    padding: 8px 10px;
+    padding: 8px 12px;
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: 8px;
     background: var(--page);
     color: var(--text-primary);
   }
   textarea { min-height: 140px; font-family: ui-monospace, Consolas, monospace; resize: vertical; }
-  .checkline { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 6px 0; color: var(--text-primary); }
+  .checkline { display: flex; align-items: center; gap: 8px; font-size: 13.5px; margin: 8px 0; color: var(--text-primary); }
   .checkline input { width: auto; }
+  /* Remove tab's artist -> album/Singles -> track drill-down tree, reusing the same bare
+     <details>/<summary> trick as nav's dropdowns for free open/close with no JS. */
+  .remove-tree details { border: 1px solid var(--border); border-radius: 12px; margin-bottom: 8px; background: var(--surface-1); box-shadow: var(--shadow-card); overflow: hidden; }
+  .remove-tree details details { margin: 8px 12px; box-shadow: none; }
+  .remove-tree summary { display: flex; align-items: center; gap: 10px; padding: 12px 16px; font-size: 13.5px; font-weight: 600; cursor: pointer; list-style: none; }
+  .remove-tree summary::-webkit-details-marker { display: none; }
+  .remove-tree summary input[type=checkbox] { width: auto; }
+  .remove-tree .remove-panel { padding: 4px 16px 12px 32px; border-top: 1px solid var(--gridline); }
+  .remove-tree .remove-panel .checkline { padding-left: 4px; }
   button, .btn {
     display: inline-block;
     font: inherit;
-    font-size: 14px;
-    font-weight: 600;
-    padding: 9px 16px;
+    font-size: 13px;
+    font-weight: 700;
+    padding: 8px 16px;
     margin-top: 16px;
     border: none;
-    border-radius: 6px;
+    border-radius: 8px;
     background: var(--accent);
     color: #fff;
     cursor: pointer;
     text-decoration: none;
+    box-shadow: 0 1px 2px rgba(0,0,0,.08);
+    transition: background 150ms ease, box-shadow 150ms ease;
   }
-  @media (prefers-color-scheme: dark) { button, .btn { background: var(--accent-dark); } }
-  button.secondary, .btn.secondary { background: transparent; color: var(--text-secondary); border: 1px solid var(--border); }
-  button.danger { background: var(--danger); }
+  button:active, .btn:active { transform: scale(0.98); }
+  @media (prefers-color-scheme: dark) {
+    /* dark mode's accent is a light sky blue - white text on it has poor contrast, so
+       primary buttons get near-black text instead while every other button color stays put */
+    button, .btn { background: var(--accent-dark); color: #08202f; }
+    button.secondary, .btn.secondary { color: var(--text-secondary); }
+    button.danger, .btn.danger { color: #fff; }
+  }
+  button.secondary, .btn.secondary { background: transparent; color: var(--text-secondary); border: 1px solid var(--border); box-shadow: none; }
+  button.danger, .btn.danger { background: var(--danger); }
   form.inline { display: inline; }
-  .flash { background: var(--surface-1); border: 1px solid var(--accent); border-radius: 8px; padding: 12px 16px; margin-bottom: 20px; font-size: 13px; white-space: pre-wrap; }
+  .flash { background: var(--accent-tint); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; margin-bottom: 20px; font-size: 13.5px; white-space: pre-wrap; }
   .hint { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
   code, pre { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
-  pre { background: var(--page); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; overflow-x: auto; white-space: pre-wrap; }
-  .log-lines { background: var(--page); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; max-height: 420px; overflow-y: auto; white-space: pre-wrap; }
-  .status-pill { display: inline-block; font-size: 12px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); margin-left: 8px; }
-  .status-running { color: var(--accent); border-color: var(--accent); }
-  .status-done { color: #1baf7a; border-color: #1baf7a; }
-  .status-error { color: var(--danger); border-color: var(--danger); }
+  pre { background: var(--page); border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; overflow-x: auto; white-space: pre-wrap; }
+  .log-lines { background: var(--page); border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; max-height: 420px; overflow-y: auto; white-space: pre-wrap; }
+  .status-pill { display: inline-block; font-size: 11px; font-weight: 700; padding: 4px 12px; border-radius: 999px; margin-left: 8px; }
+  .status-running { color: var(--accent); background: var(--accent-tint); }
+  .status-done { color: var(--success); background: var(--success-tint); }
+  .status-error { color: var(--danger); background: var(--danger-tint); }
+  /* Library page: small inline "x" to clear one cached artist/album year (see age-upgrade-check
+     below for the paired "grab it all" checkbox on the MusicBrainz/iTunes refresh buttons). */
+  .age-clear {
+    display: inline-block;
+    font: inherit;
+    font-size: 11px;
+    line-height: 1;
+    padding: 1px 5px;
+    margin: 0 0 0 4px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  .age-clear:hover { color: var(--danger); border-color: var(--danger); }
+  .age-upgrade-check { margin: 0 0 8px; font-size: 12px; }
 </style>
 </head>
 <body>
 <nav>
   <div class="wrap">
     <a href="{{ url_for('home') }}" {% if active=='home' %}class="active"{% endif %}>Home</a>
-    <a href="{{ url_for('library_page') }}" {% if active=='library' %}class="active"{% endif %}>Library</a>
-    <a href="{{ url_for('old_artists_page') }}" {% if active=='old_artists' %}class="active"{% endif %}>Old Artists</a>
-    <a href="{{ url_for('recommend_page') }}" {% if active=='recommend' %}class="active"{% endif %}>Get New Music</a>
-    <a href="{{ url_for('artist_page') }}" {% if active=='artist' %}class="active"{% endif %}>Artist</a>
-    <a href="{{ url_for('playlist_page') }}" {% if active=='playlist' %}class="active"{% endif %}>Playlist</a>
-    <a href="{{ url_for('fetch_page') }}" {% if active=='fetch' %}class="active"{% endif %}>Fetch Tracks</a>
-    <a href="{{ url_for('gaps_page') }}" {% if active=='gaps' %}class="active"{% endif %}>Find Gaps</a>
-    <a href="{{ url_for('undo_page') }}" {% if active=='undo' %}class="active"{% endif %}>Undo</a>
-    <a href="{{ url_for('dashboard_page') }}" {% if active=='dashboard' %}class="active"{% endif %}>Dashboard</a>
-    <a href="{{ url_for('settings_page') }}" {% if active=='settings' %}class="active"{% endif %}>Settings</a>
+    <!-- library: browsing/organizing what's already owned -->
+    <details class="nav-menu" {% if active in ['library','old_artists'] %}open{% endif %}>
+      <summary {% if active in ['library','old_artists'] %}class="active"{% endif %}>Library</summary>
+      <div class="nav-menu-panel">
+        <a href="{{ url_for('library_page') }}" {% if active=='library' %}class="active"{% endif %}>Library</a>
+        <a href="{{ url_for('old_artists_page') }}" {% if active=='old_artists' %}class="active"{% endif %}>Old Artists</a>
+      </div>
+    </details>
+    <!-- remove: its own peer entry, not nested under Library - spans artist/album/track -->
+    <a href="{{ url_for('remove_page') }}" {% if active=='remove' %}class="active"{% endif %}>Remove</a>
+    <!-- playlist: its own peer entry, not nested under Library -->
+    <a href="{{ url_for('playlist_page') }}" {% if active=='playlist' %}class="active"{% endif %}>Build Playlist</a>
+    <!-- acquire: finding and pulling in new tracks -->
+    <details class="nav-menu" {% if active in ['recommend','fetch','gaps','artist','import_playlist'] %}open{% endif %}>
+      <summary {% if active in ['recommend','fetch','gaps','artist','import_playlist'] %}class="active"{% endif %}>Acquire</summary>
+      <div class="nav-menu-panel">
+        <a href="{{ url_for('recommend_page') }}" {% if active=='recommend' %}class="active"{% endif %}>Recommendations</a>
+        <a href="{{ url_for('fetch_page') }}" {% if active=='fetch' %}class="active"{% endif %}>Fetch Specific Tracks</a>
+        <a href="{{ url_for('artist_page') }}" {% if active=='artist' %}class="active"{% endif %}>Fetch Artist Discography</a>
+        <a href="{{ url_for('gaps_page') }}" {% if active=='gaps' %}class="active"{% endif %}>Find Incomplete Albums</a>
+        <a href="{{ url_for('import_playlist_page') }}" {% if active=='import_playlist' %}class="active"{% endif %}>Import Spotify Playlist</a>
+      </div>
+    </details>
+    <!-- manage: undo mistakes, check stats, configure the app -->
+    <details class="nav-menu" {% if active in ['undo','dashboard','settings','playlist_manage'] %}open{% endif %}>
+      <summary {% if active in ['undo','dashboard','settings','playlist_manage'] %}class="active"{% endif %}>Manage</summary>
+      <div class="nav-menu-panel">
+        <a href="{{ url_for('undo_page') }}" {% if active=='undo' %}class="active"{% endif %}>Revert Changes</a>
+        <a href="{{ url_for('playlist_manage_page') }}" {% if active=='playlist_manage' %}class="active"{% endif %}>Manage Playlists</a>
+        <a href="{{ url_for('dashboard_page') }}" {% if active=='dashboard' %}class="active"{% endif %}>Cost Dashboard</a>
+        <a href="{{ url_for('settings_page') }}" {% if active=='settings' %}class="active"{% endif %}>Settings</a>
+      </div>
+    </details>
   </div>
 </nav>
+<!-- keep only one nav dropdown open at a time, and close it on an outside click -->
+<script>
+  (function () {
+    var menus = document.querySelectorAll('details.nav-menu');
+    menus.forEach(function (d) {
+      d.addEventListener('toggle', function () {
+        if (d.open) menus.forEach(function (o) { if (o !== d) o.open = false; });
+      });
+    });
+    document.addEventListener('click', function (e) {
+      menus.forEach(function (d) { if (d.open && !d.contains(e.target)) d.open = false; });
+    });
+  })();
+</script>
 <div class="wrap">
   {% with messages = get_flashed_messages() %}
     {% if messages %}

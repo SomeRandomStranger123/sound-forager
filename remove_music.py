@@ -1,21 +1,24 @@
 # Remove Music
 # SomeRandomStranger123
 # 7/26/2026
-# Removes an artist (or one of their albums) from the library - moves every
-# matching file to Trash, exactly like undo_batch.py, nothing is ever hard-deleted.
-# Also offers to blacklist the artist so the music-pipeline skill never
-# recommends them again (see music_log.add_blacklisted_artist / fill_gaps.py's
-# merged exclusion check).
+# Removes an artist (or one of their albums, or one specific track within an
+# album/Singles) from the library - moves every matching file to Trash, exactly
+# like undo_batch.py, nothing is ever hard-deleted. Also offers to blacklist
+# the artist so the music-pipeline skill never recommends them again (see
+# music_log.add_blacklisted_artist / fill_gaps.py's merged exclusion check).
 #
 # Logic is split from CLI/print, same as undo_batch.py, so webapp.py's
-# /library/remove route can call find_matches()/remove() directly instead of
-# shelling out or re-parsing printed text.
+# /remove tab can call find_matches()/remove()/list_tracks() directly instead
+# of shelling out or re-parsing printed text.
 #
 #     python remove_music.py "Some Artist"                       remove the whole artist
 #     python remove_music.py "Some Artist" --album "Some Album"  remove just one album
 #     python remove_music.py "Some Artist" --yes --blacklist     no prompts, scripted use
 #     python remove_music.py "Some Artist" --yes --no-blacklist
 #     python remove_music.py --selftest
+#
+# Track-level removal (find_matches()/remove()/list_tracks() all take an optional `track`)
+# is only reachable through webapp.py's Remove tab for now - nothing in this CLI needs it yet.
 
 # Import necessary modules
 import os
@@ -24,6 +27,7 @@ import sys
 
 import music_log
 from artist_info import get_artist_start_year
+from mutagen.easyid3 import EasyID3
 from organize_new_music import LIBRARY_DIR, TRASH_DIR, unique_path
 from undo_batch import _remove_if_empty
 
@@ -62,9 +66,12 @@ def _resolve_album_folder(artist_folder, album):
 
 
 # Every mp3 file path that would be removed for this artist (or just this
-# album, if given). Returns [] if the artist/album doesn't actually exist -
-# never raises, so a caller can show "nothing to remove" instead of a crash.
-def find_matches(artist, album=None):
+# album, or just this one track within it, if given). `track` is matched
+# case-insensitively against the on-disk filename (as returned by list_tracks()
+# below), narrowing the scope down to a single file. Returns [] if the
+# artist/album/track doesn't actually exist - never raises, so a caller can
+# show "nothing to remove" instead of a crash.
+def find_matches(artist, album=None, track=None):
     # Resolve the artist to its real on-disk folder first - nothing to do if it isn't owned at all.
     artist_folder = _resolve_artist_folder(artist)
     if not artist_folder:
@@ -79,23 +86,60 @@ def find_matches(artist, album=None):
     else:
         roots = [os.path.join(LIBRARY_DIR, artist_folder)]
 
-    # Walk every root and collect every mp3 file path found underneath it.
+    # Walk every root and collect every mp3 file path found underneath it, further narrowing
+    # to one exact filename if `track` was given.
     matches = []
     for root_dir in roots:
         for root, _dirs, files in os.walk(root_dir):
             for f in files:
-                if f.lower().endswith(".mp3"):
-                    matches.append(os.path.join(root, f))
+                if not f.lower().endswith(".mp3"):
+                    continue
+                if track and f.lower() != track.strip().lower():
+                    continue
+                matches.append(os.path.join(root, f))
     return matches
+
+
+# Every track directly inside one album folder for this artist (or the
+# Singles catch-all folder, when `album` is organize_new_music.SINGLES_ALBUM) -
+# used by webapp.py's Remove tab to let a user drill down to individual
+# tracks. Each entry is {"filename": on-disk name, "title": a display name} -
+# the title comes from the file's own ID3 "title" tag, same fallback-to-filename
+# convention find_incomplete_albums.local_titles() already uses, so a track
+# with a plain numbered filename ("07 Track.mp3") still shows a normal-looking
+# title on screen. Returns [] if the artist/album doesn't exist, never raises.
+def list_tracks(artist, album):
+    # Resolve the artist to its real on-disk folder first - nothing to list if it isn't owned at all.
+    artist_folder = _resolve_artist_folder(artist)
+    if not artist_folder:
+        return []
+    # Resolve the album (or Singles) folder the same way - nothing to list if it doesn't exist.
+    album_folder = _resolve_album_folder(artist_folder, album)
+    if not album_folder:
+        return []
+
+    # Walk every mp3 directly in the album folder, alphabetically, deriving a display title for each.
+    album_path = os.path.join(LIBRARY_DIR, artist_folder, album_folder)
+    tracks = []
+    for f in sorted(os.listdir(album_path)):
+        if not f.lower().endswith(".mp3"):
+            continue
+        try:
+            title = EasyID3(os.path.join(album_path, f)).get("title", [os.path.splitext(f)[0]])[0]
+        except Exception:
+            title = os.path.splitext(f)[0]  # unreadable/malformed tags - filename is still a fine display name
+        tracks.append({"filename": f, "title": title})
+    return tracks
 
 
 # Move every file in `matches` to Trash, cleaning up now-empty album/artist
 # folders behind it, and log one "remove"/"removed" row per file. Returns the
-# count actually moved. Files already gone (e.g. removed outside this tool)
-# are skipped, not treated as an error.
-def remove(artist, album=None, batch_id=None):
+# count actually moved. Files already gone (e.g. removed outside this tool,
+# or already moved by an earlier overlapping call in the same batch) are
+# skipped, not treated as an error.
+def remove(artist, album=None, track=None, batch_id=None):
     # Find every file that needs to move before touching anything on disk.
-    matches = find_matches(artist, album)
+    matches = find_matches(artist, album, track)
     if not matches:
         return 0
 
@@ -115,7 +159,7 @@ def remove(artist, album=None, batch_id=None):
         _remove_if_empty(album_dir)  # clean up the now-empty album folder...
         _remove_if_empty(os.path.dirname(album_dir))  # ...and the artist folder, if it's empty too
         music_log.log_event(batch_id, "remove", "removed", artist=artist, album=album or "",
-                             dest_path=trashed, note=f"was {path}")
+                             title=track or "", dest_path=trashed, note=f"was {path}")
         removed += 1
     return removed
 
@@ -171,20 +215,29 @@ def run(artist, album=None, force=None, blacklist_flag=None):
 
 
 # Run a handful of quick checks on the pure matching logic against a scratch library.
+# Also exercises an actual remove() call (track-scoped), so TRASH_DIR and music_log's
+# LOG_PATH are swapped to scratch locations too for the duration - otherwise that one
+# real file-move/log-write would land in the user's real Trash folder and log CSV.
 def _selftest():
     import tempfile
-    global LIBRARY_DIR
+    global LIBRARY_DIR, TRASH_DIR
 
-    # Swap LIBRARY_DIR to a scratch folder for the duration of this test, then restore it.
+    # Swap LIBRARY_DIR/TRASH_DIR/music_log.LOG_PATH to scratch locations for the duration
+    # of this test, then restore all three.
     real_library_dir = LIBRARY_DIR
+    real_trash_dir = TRASH_DIR
+    real_log_path = music_log.LOG_PATH
     with tempfile.TemporaryDirectory() as tmp:
-        LIBRARY_DIR = tmp
+        LIBRARY_DIR = os.path.join(tmp, "Library")
+        TRASH_DIR = os.path.join(tmp, "Trash")
+        music_log.LOG_PATH = os.path.join(tmp, "log.csv")
+        os.makedirs(LIBRARY_DIR)
         # Build a fake artist with one album track and one Singles track.
-        os.makedirs(os.path.join(tmp, "Some Artist", "Album One"))
-        os.makedirs(os.path.join(tmp, "Some Artist", "Singles"))
-        with open(os.path.join(tmp, "Some Artist", "Album One", "Track 1.mp3"), "w") as f:
+        os.makedirs(os.path.join(LIBRARY_DIR, "Some Artist", "Album One"))
+        os.makedirs(os.path.join(LIBRARY_DIR, "Some Artist", "Singles"))
+        with open(os.path.join(LIBRARY_DIR, "Some Artist", "Album One", "Track 1.mp3"), "w") as f:
             f.write("x")
-        with open(os.path.join(tmp, "Some Artist", "Singles", "Track 2.mp3"), "w") as f:
+        with open(os.path.join(LIBRARY_DIR, "Some Artist", "Singles", "Track 2.mp3"), "w") as f:
             f.write("x")
 
         # Case-insensitive artist match finds every mp3 across both album folders.
@@ -194,7 +247,31 @@ def _selftest():
         # A nonexistent artist/album returns an empty list, not an error.
         assert find_matches("Nobody Here") == []
         assert find_matches("Some Artist", album="No Such Album") == []
+
+        # list_tracks() lists exactly what's in one album folder, deriving a display title
+        # from the filename (no ID3 "title" tag on these scratch files, so it falls back).
+        tracks = list_tracks("Some Artist", "Album One")
+        assert [t["filename"] for t in tracks] == ["Track 1.mp3"]
+        assert tracks[0]["title"] == "Track 1"
+        # Singles is just another album folder as far as list_tracks() is concerned.
+        assert [t["filename"] for t in list_tracks("Some Artist", "Singles")] == ["Track 2.mp3"]
+        # A nonexistent artist/album returns an empty list, not an error.
+        assert list_tracks("Nobody Here", "Album One") == []
+        assert list_tracks("Some Artist", "No Such Album") == []
+
+        # Scoping find_matches()/remove() down to one track only touches that single file.
+        assert len(find_matches("Some Artist", album="Album One", track="Track 1.mp3")) == 1
+        assert find_matches("Some Artist", album="Album One", track="No Such Track.mp3") == []
+        removed = remove("Some Artist", album="Album One", track="Track 1.mp3")
+        assert removed == 1
+        # The album folder (now empty) was cleaned up, but the artist's other track survived.
+        assert not os.path.exists(os.path.join(LIBRARY_DIR, "Some Artist", "Album One"))
+        assert os.path.exists(os.path.join(LIBRARY_DIR, "Some Artist", "Singles", "Track 2.mp3"))
+        # The file actually landed in the (scratch) Trash folder, not just vanished.
+        assert len(os.listdir(TRASH_DIR)) == 1
     LIBRARY_DIR = real_library_dir
+    TRASH_DIR = real_trash_dir
+    music_log.LOG_PATH = real_log_path
 
     print("All self-tests passed.")
 

@@ -50,14 +50,16 @@ Every agent's prompt must say, explicitly:
 - Return a JSON object mapping each given item to a year or `null`, nothing
   else in the reply.
 
-Log each batch agent's usage as it returns, same pattern `music-pipeline`
-uses for its own subagents - every Agent call's result includes a usage
-report (`subagent_tokens`, `duration_ms`); log one row per batch, naming its
-role `batch-N`, using the batch id given in the prompt:
+Log this run's exact agent cost once, after every batch agent has returned
+(not once per batch) - same pattern `music-pipeline` uses for its own
+subagents. It finds every subagent transcript for this session that hasn't
+been logged yet, prices each one from its own real token usage, and writes
+one row per batch agent to the exact-cost DB, using the batch id given in
+the prompt:
 ```
-python -c "import music_log; music_log.log_agent_usage('<batch_id>', 'age_lookup', 'batch-1', 'haiku', <tokens>, <duration_ms>)"
+cd C:\code\Music && python log_agent_costs.py --batch <batch_id> --phase age_lookup
 ```
-This is what makes an AI-lookup run's token/dollar cost show up in the
+This is what makes an AI-lookup run's exact dollar cost show up in the
 Dashboard's totals alongside the recommendation pipeline's - skipping it
 would make this path look free, which it isn't.
 
