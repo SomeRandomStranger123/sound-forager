@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block title %}{{ artist.artist }}{% endblock %}
+{% block content %}
+{% if undo_batch %}
+<div class="flash" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+  <span>Removed to Trash.</span>
+  <span style="display:flex; align-items:center; gap:8px;">
+    <form method="post" action="{{ url_for('undo_revert', batch_id=undo_batch) }}" class="inline">
+      <button type="submit" class="secondary" style="margin-top:0;">Undo</button>
+    </form>
+    <button type="button" class="age-clear" title="Dismiss" onclick="this.closest('.flash').remove()">&times;</button>
+  </span>
+</div>
+{% endif %}
+<a class="btn secondary" href="{{ url_for('library_page') }}">&larr; Back to Library</a>
+
+<h1 style="margin-top:16px;">{{ artist.artist }}{% if artist.has_integrity_issue %} <span title="Damaged file(s) found on the last integrity check - see Check Integrity for details">&#9888;</span>{% endif %}{% if artist.has_duplicate %} <span title="Possible duplicate album(s) found on the last duplicate scan - run Find Duplicates again to refresh">&#8776;</span>{% endif %}</h1>
+<p class="subtitle">
+  {{ artist.genre or 'Unknown' }} &middot;
+  {% if artist.debut_year %}
+    {% if artist.debut_source == 'ai' %}
+      <span title="AI estimate, not verified via MusicBrainz">~{{ artist.debut_year }} ({{ artist.age }} yrs)</span>
+    {% else %}
+      Active since {{ artist.debut_year }} ({{ artist.age }} yrs)
+    {% endif %}
+  {% else %}
+    Active since Unknown
+  {% endif %}
+</p>
+
+<!-- Same drill-down tree the old standalone Remove tab used (see remove.html), scoped to just
+     this one artist and posting to the same generic /remove/confirm -> /remove/execute flow -
+     the hidden return_artist field is what tells that flow to send the user back to this page
+     afterward instead of the full Remove tab (see remove_confirm/remove_execute in webapp.py). -->
+<h2 style="margin-top:24px;">Albums &amp; tracks</h2>
+<p class="subtitle">Check any mix of the whole artist, an album (or Singles), or individual tracks,
+  then remove them all in one confirm step. Nothing is ever deleted outright - everything moves to
+  Trash and can be undone like any other batch.</p>
+
+<form method="post" action="{{ url_for('remove_confirm') }}">
+  <input type="hidden" name="return_artist" value="{{ artist.artist }}">
+  <label class="checkline"><input type="checkbox" name="artist" value="{{ artist.artist }}"> Remove this whole artist</label>
+
+  <div class="remove-tree" style="margin-top:8px">
+    {% for album in albums %}
+    <details id="album-{{ loop.index0 }}">
+      <summary>
+        <div class="album-cover" style="width:40px; flex-shrink:0;">
+          <!-- Placeholder sits underneath and only shows once the <img> on top 404s and hides itself. -->
+          <div class="album-cover-placeholder">&#9835;</div>
+          <img src="{{ url_for('library_album_cover', artist=artist.artist, album=album.name) }}" alt="" loading="lazy" onerror="this.style.display='none';">
+        </div>
+        <input type="checkbox" name="album" value="{{ artist.artist }}{{ sep }}{{ album.name }}" onclick="event.stopPropagation()">
+        {{ album.name }}{% if album.low_quality %}<span title="At least one track under {{ quality_threshold_kbps }}kbps">&#9888;</span>{% endif %}{% if album.has_integrity_issue %}<span title="Damaged file(s) found on the last integrity check - see Check Integrity for details">&#9888;</span>{% endif %}{% if album.has_duplicate %}<span title="Possible duplicate album found on the last duplicate scan - run Find Duplicates again to refresh">&#8776;</span>{% endif %}{% if album.year %}<span{% if album.source == 'ai' %} title="AI estimate, not verified via iTunes"{% endif %}> ({% if album.source == 'ai' %}~{% endif %}{{ album.year }})</span>{% endif %}
+      </summary>
+      <div class="remove-panel">
+        {% for t in album.tracks %}
+        <label class="checkline">
+          <input type="checkbox" name="track" value="{{ artist.artist }}{{ sep }}{{ album.name }}{{ sep }}{{ t.filename }}">
+          {{ t.title }}
+        </label>
+        {% endfor %}
+      </div>
+    </details>
+    {% endfor %}
+    {% if singles %}
+    <details>
+      <summary>
+        <input type="checkbox" name="album" value="{{ artist.artist }}{{ sep }}Singles" onclick="event.stopPropagation()">
+        Singles
+      </summary>
+      <div class="remove-panel">
+        {% for t in singles %}
+        <label class="checkline">
+          <input type="checkbox" name="track" value="{{ artist.artist }}{{ sep }}Singles{{ sep }}{{ t.filename }}">
+          {{ t.title }}
+        </label>
+        {% endfor %}
+      </div>
+    </details>
+    {% endif %}
+    {% if not albums and not singles %}
+    <p class="empty">No albums or tracks found for this artist.</p>
+    {% endif %}
+  </div>
+
+  {% if albums or singles %}
+  <button type="submit" style="margin-top:12px;">Review selected</button>
+  {% endif %}
+</form>
+<script>
+  // Deep-link support: a grid-card click on the Library page lands here with a #album-N hash -
+  // open that album's <details> and scroll it into view. Defensive: no-op if there's no hash or
+  // no matching element (e.g. a stale/singles hash).
+  (function () {
+    if (!location.hash) return;
+    try {
+      const el = document.querySelector(location.hash);
+      if (!el || el.tagName !== 'DETAILS') return;
+      el.open = true;
+      el.scrollIntoView({ block: 'center' });
+    } catch (e) { /* malformed hash - ignore */ }
+  })();
+</script>
+{% endblock %}

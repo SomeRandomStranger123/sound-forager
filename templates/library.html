@@ -8,43 +8,109 @@
   <details class="nav-menu">
     <summary class="btn secondary">Refresh Metadata</summary>
     <div class="nav-menu-panel">
-      <form method="post" action="{{ url_for('library_refresh_ages_musicbrainz') }}" class="inline">
-        <label class="checkline age-upgrade-check"><input type="checkbox" name="upgrade_ai" value="1"> Also upgrade AI-guessed years</label>
-        <button type="submit" title="Fills in artist debut years from MusicBrainz. Rate-limited, so a large library takes a few minutes. Check the box above to also re-verify any year currently marked as an AI guess.">Refresh via MusicBrainz</button>
+      <div class="refresh-group-label">Years</div>
+      <form method="post" id="refresh-years-form" action="{{ url_for('library_refresh_ages_musicbrainz') }}" class="inline">
+        <label class="radioline"><input type="radio" name="years_source" value="musicbrainz" checked> MusicBrainz</label>
+        <label class="radioline"><input type="radio" name="years_source" value="itunes"> iTunes</label>
+        <label class="radioline"><input type="radio" name="years_source" value="ai"> AI recall (fast, unverified)</label>
+        <label class="checkline age-upgrade-check" id="upgrade-ai-row"><input type="checkbox" name="upgrade_ai" value="1" id="upgrade-ai-check"> Also re-verify AI-guessed years</label>
+        <button type="submit" title="Fills in missing artist debut years/album release years. Rate-limited for MusicBrainz/iTunes, so a large library takes a few minutes; AI recall is much faster but every year it produces is a guess, not a verified lookup - shown with a &quot;~&quot;.">Refresh years</button>
       </form>
-      <form method="post" action="{{ url_for('library_refresh_ages_itunes') }}" class="inline">
-        <label class="checkline age-upgrade-check"><input type="checkbox" name="upgrade_ai" value="1"> Also upgrade AI-guessed years</label>
-        <button type="submit" title="Fills in album release years from iTunes. Rate-limited, so a large library takes a few minutes. Check the box above to also re-verify any year currently marked as an AI guess.">Refresh via iTunes</button>
-      </form>
-      <form method="post" action="{{ url_for('library_refresh_ages_ai') }}" class="inline">
-        <button type="submit" title="Asks Claude subagents to recall years from their own knowledge for whatever's still missing. Much faster since there's no shared rate limit, but every year it produces is a guess, not a verified lookup - shown with a &quot;~&quot;.">Refresh via AI (fast, unverified)</button>
-      </form>
+      <div class="refresh-group-label">Genres</div>
       <form method="post" action="{{ url_for('library_refresh_genres') }}" class="inline">
         <button type="submit" title="Fills in missing genre tags via iTunes, for artists whose tracks don't have one yet. Rate-limited, writes straight onto the track files.">Refresh Missing Genres</button>
+      </form>
+      <div class="refresh-group-label">Quality</div>
+      <form method="post" action="{{ url_for('library_refresh_quality') }}" class="inline">
+        <button type="submit" title="Reads the real bitrate off every track not already checked. Local disk reads only, no network - but a full pass opens every mp3, so this still runs as a background job.">Check Bitrates</button>
       </form>
     </div>
   </details>
   <form method="post" action="{{ url_for('library_check_integrity') }}" class="inline">
     <button type="submit" class="secondary">Check integrity</button>
   </form>
+  <form method="post" action="{{ url_for('library_duplicates_scan') }}" class="inline">
+    <button type="submit" class="secondary">Find duplicates</button>
+  </form>
 </div>
+
+<!-- Decade-browse row: one link per decade any owned artist/album has a cached year in (see
+     webapp.py's library_page docstring) - bookmarkable/shareable, since these are plain
+     server-side ?decade= links, not client-side JS filtering like the text/genre filter below. -->
+{% if decades %}
+<div style="margin-top:16px; display:flex; gap:6px; flex-wrap:wrap;">
+  <a class="btn secondary" href="{{ url_for('library_page', genre=selected_genre or none) }}" {% if not selected_decade %}style="background:var(--accent-tint); color:var(--accent);"{% endif %}>All decades</a>
+  {% for d in decades %}
+  <a class="btn secondary" href="{{ url_for('library_page', decade=d, genre=selected_genre or none) }}" {% if selected_decade == d %}style="background:var(--accent-tint); color:var(--accent);"{% endif %}>{{ d }}s</a>
+  {% endfor %}
+</div>
+{% else %}
+<p class="hint" style="margin-top:16px;">No decades to browse yet - run "Refresh years" above (under Refresh Metadata) to look up artist/album years first.</p>
+{% endif %}
+
+<!-- "Active before <year>" filter - folds in what the old standalone Old Artists page did, as a
+     plain server-side ?before= GET, same bookmarkable-link contract as the decade-browse row above
+     (preserves genre/decade so it composes with them instead of resetting them). -->
+<form method="get" action="{{ url_for('library_page') }}" style="margin-top:10px; display:flex; gap:6px; align-items:center;">
+  {% if selected_genre %}<input type="hidden" name="genre" value="{{ selected_genre }}">{% endif %}
+  {% if selected_decade %}<input type="hidden" name="decade" value="{{ selected_decade }}">{% endif %}
+  <label for="before" style="display:inline; margin:0; font-size:12px; color:var(--text-muted);">Active before</label>
+  <input type="number" id="before" name="before" value="{{ selected_before }}" placeholder="e.g. 2000" style="width:90px;">
+  <button type="submit" class="secondary" style="margin-top:0;">Filter</button>
+  {% if selected_before %}<a class="hint" style="text-decoration:underline;" href="{{ url_for('library_page', genre=selected_genre or none, decade=selected_decade or none) }}">clear</a>{% endif %}
+</form>
+<script>
+  // Refresh Metadata's "Years" group is one shared form whose action switches between the
+  // MusicBrainz/iTunes/AI routes based on the selected radio - and the "re-verify AI guesses"
+  // checkbox only means anything against a real MusicBrainz/iTunes lookup, so it's hidden and
+  // disabled (so it can't POST) whenever AI recall is selected.
+  (function () {
+    const form = document.getElementById('refresh-years-form');
+    const upgradeRow = document.getElementById('upgrade-ai-row');
+    const upgradeCheck = document.getElementById('upgrade-ai-check');
+    const urls = {
+      musicbrainz: {{ url_for('library_refresh_ages_musicbrainz')|tojson }},
+      itunes: {{ url_for('library_refresh_ages_itunes')|tojson }},
+      ai: {{ url_for('library_refresh_ages_ai')|tojson }},
+    };
+    function applySource() {
+      const selected = form.querySelector('input[name="years_source"]:checked').value;
+      form.action = urls[selected];
+      const isAi = selected === 'ai';
+      upgradeRow.style.display = isAi ? 'none' : '';
+      upgradeCheck.disabled = isAi;
+      if (isAi) upgradeCheck.checked = false;
+    }
+    form.querySelectorAll('input[name="years_source"]').forEach(r => r.addEventListener('change', applySource));
+    applySource();
+  })();
+</script>
 
 <div style="display:flex; gap:8px; align-items:flex-start;">
   <input type="text" id="filter" placeholder="Filter by artist or album..." autofocus style="flex:1;">
-  <select id="genreFilter">
+  <select id="genreFilter" style="flex:0 0 auto; width:auto;">
     <option value="">All genres</option>
     {% for g in genres %}
-    <option value="{{ g|lower }}">{{ g }}</option>
+    <option value="{{ g|lower }}" {% if selected_genre == g|lower %}selected{% endif %}>{{ g }}</option>
     {% endfor %}
   </select>
+  <label class="checkline" style="margin:0; white-space:nowrap;" title="Run &quot;Check Bitrates&quot; (under Refresh Metadata) first to detect low-quality tracks.">
+    <input type="checkbox" id="lowQualityFilter"> Low quality only
+  </label>
+  <!-- Table/Grid toggle - pure client-side, see JS below. Active state reuses nav's active-link look. -->
+  <div class="view-toggle" id="viewToggle">
+    <button type="button" class="view-toggle-btn" data-view="table">Table</button>
+    <button type="button" class="view-toggle-btn active" data-view="grid">Grid</button>
+  </div>
 </div>
+<p class="hint" style="margin-top:6px;">"Low quality only" shows nothing until you've run "Check Bitrates" above (under Refresh Metadata) at least once.</p>
 
-<table style="margin-top:16px">
+<table id="libraryTable" style="margin-top:16px; display:none;">
   <thead><tr><th>Artist</th><th>Genre</th><th>Active since</th><th>Albums</th></tr></thead>
   <tbody id="rows">
     {% for a in artists %}
-    <tr data-search="{{ (a.artist ~ ' ' ~ a.albums|map(attribute='name')|join(' '))|lower }}" data-genre="{{ (a.genre or 'Unknown')|lower }}">
-      <td>{{ a.artist }}</td>
+    <tr data-search="{{ (a.artist ~ ' ' ~ a.albums|map(attribute='name')|join(' '))|lower }}" data-genre="{{ (a.genre or 'Unknown')|lower }}" data-lowq="{{ 'true' if a.low_quality else 'false' }}">
+      <td><a href="{{ url_for('library_artist_page', artist=a.artist) }}">{{ a.artist }}</a>{% if a.has_integrity_issue %}<span title="Damaged file(s) found on the last integrity check - see Check Integrity for details">&#9888;</span>{% endif %}{% if a.has_duplicate %}<span title="Possible duplicate album(s) found on the last duplicate scan - run Find Duplicates again to refresh">&#8776;</span>{% endif %}</td>
       <td>{{ a.genre or 'Unknown' }}</td>
       <td>
         {% if a.debut_year %}
@@ -64,7 +130,7 @@
       <td>
         {% if a.albums %}
           {% for album in a.albums %}
-            {{ album.name }}{% if album.year %}<span{% if album.source == 'ai' %} title="AI estimate, not verified via iTunes"{% endif %}> ({% if album.source == 'ai' %}~{% endif %}{{ album.year }})</span><form method="post" action="{{ url_for('library_clear_album_age') }}" class="inline"><input type="hidden" name="artist" value="{{ a.artist }}"><input type="hidden" name="album" value="{{ album.name }}"><button type="submit" class="age-clear" title="Remove this cached year so a refresh can look it up again">&times;</button></form>{% endif %}{{ ', ' if not loop.last }}
+            {{ album.name }}{% if album.low_quality %}<span title="At least one track under {{ quality_threshold_kbps }}kbps">&#9888;</span>{% endif %}{% if album.has_integrity_issue %}<span title="Damaged file(s) found on the last integrity check - see Check Integrity for details">&#9888;</span>{% endif %}{% if album.has_duplicate %}<span title="Possible duplicate album found on the last duplicate scan - run Find Duplicates again to refresh">&#8776;</span>{% endif %}{% if album.year %}<span{% if album.source == 'ai' %} title="AI estimate, not verified via iTunes"{% endif %}> ({% if album.source == 'ai' %}~{% endif %}{{ album.year }})</span><form method="post" action="{{ url_for('library_clear_album_age') }}" class="inline"><input type="hidden" name="artist" value="{{ a.artist }}"><input type="hidden" name="album" value="{{ album.name }}"><button type="submit" class="age-clear" title="Remove this cached year so a refresh can look it up again">&times;</button></form>{% endif %} <a href="{{ url_for('library_edit_page', artist=a.artist, album=album.name) }}" class="hint" style="text-decoration:underline;">edit</a>{{ ', ' if not loop.last }}
           {% endfor %}
         {% else %}
           (singles only)
@@ -77,21 +143,74 @@
   </tbody>
 </table>
 
+<!-- Grid view: one card per real album (not per artist) - artists.albums already excludes the
+     Singles catch-all, so a singles-only artist naturally contributes zero cards here. Hidden by
+     default; the toggle script below swaps this and the table's display. -->
+<div class="album-grid" id="albumGrid" style="display:grid;">
+  {% for a in artists %}
+    {% for album in a.albums %}
+    <div class="album-card" data-search="{{ (a.artist ~ ' ' ~ album.name)|lower }}" data-genre="{{ (a.genre or 'Unknown')|lower }}" data-lowq="{{ 'true' if album.low_quality else 'false' }}">
+      <a href="{{ url_for('library_artist_page', artist=a.artist) }}#album-{{ loop.index0 }}" style="text-decoration:none; color:inherit;">
+        <div class="album-cover">
+          <!-- Placeholder sits underneath and only shows once the <img> on top 404s and hides itself. -->
+          <div class="album-cover-placeholder">&#9835;</div>
+          <img src="{{ url_for('library_album_cover', artist=a.artist, album=album.name) }}" alt="" loading="lazy" onerror="this.style.display='none';">
+        </div>
+        <div class="album-title" title="{{ album.name }}">{{ album.name }}{% if album.low_quality %} <span title="At least one track under {{ quality_threshold_kbps }}kbps">&#9888;</span>{% endif %}{% if album.has_integrity_issue %} <span title="Damaged file(s) found on the last integrity check - see Check Integrity for details">&#9888;</span>{% endif %}{% if album.has_duplicate %} <span title="Possible duplicate album found on the last duplicate scan - run Find Duplicates again to refresh">&#8776;</span>{% endif %}</div>
+        <div class="album-artist" title="{{ a.artist }}">{{ a.artist }}</div>
+      </a>
+      <!-- Quick-delete - sibling of the <a> above (not nested inside it, which would be invalid
+           HTML and double-fire), sends straight into the existing /remove/confirm review step
+           rather than deleting outright. -->
+      <form method="post" action="{{ url_for('remove_confirm') }}">
+        <input type="hidden" name="album" value="{{ a.artist }}{{ sep }}{{ album.name }}">
+        <input type="hidden" name="return_artist" value="{{ a.artist }}">
+        <button type="submit" class="album-card-delete danger" title="Remove {{ album.name }}" onclick="event.stopPropagation()">&#128465;</button>
+      </form>
+    </div>
+    {% endfor %}
+  {% endfor %}
+</div>
+
 <script>
-  // Client-side artist/album/genre filter - no round-trip to the server needed for this.
+  // Client-side artist/album/genre filter - no round-trip to the server needed for this. Filters
+  // both views at once (whichever is hidden just stays hidden) so switching views mid-filter
+  // doesn't need to re-apply anything.
   const filterBox = document.getElementById('filter');
   const genreFilter = document.getElementById('genreFilter');
+  const lowQualityFilter = document.getElementById('lowQualityFilter');
   const rows = document.querySelectorAll('#rows tr[data-search]');
-  // A row shows only when it matches BOTH the typed text and the selected genre (empty genre = any).
+  const cards = document.querySelectorAll('#albumGrid .album-card[data-search]');
+  // An item shows only when it matches the typed text, the selected genre (empty genre = any),
+  // AND (if the "Low quality only" checkbox is on) is itself flagged low quality.
   function applyFilters() {
     const q = filterBox.value.trim().toLowerCase();
     const g = genreFilter.value;
-    rows.forEach(r => {
-      const matches = r.dataset.search.includes(q) && (!g || r.dataset.genre === g);
-      r.style.display = matches ? '' : 'none';
+    const lowQOnly = lowQualityFilter.checked;
+    [...rows, ...cards].forEach(el => {
+      const matches = el.dataset.search.includes(q) && (!g || el.dataset.genre === g)
+        && (!lowQOnly || el.dataset.lowq === 'true');
+      el.style.display = matches ? '' : 'none';
     });
   }
   filterBox.addEventListener('input', applyFilters);
   genreFilter.addEventListener('change', applyFilters);
+  lowQualityFilter.addEventListener('change', applyFilters);
+</script>
+
+<script>
+  // Table/Grid toggle - pure client-side, no page reload. Grid cards use 'grid' display (not
+  // '') when shown, since .album-grid is a CSS grid container.
+  const viewToggle = document.getElementById('viewToggle');
+  const libraryTable = document.getElementById('libraryTable');
+  const albumGrid = document.getElementById('albumGrid');
+  viewToggle.addEventListener('click', (e) => {
+    const btn = e.target.closest('.view-toggle-btn');
+    if (!btn) return;
+    viewToggle.querySelectorAll('.view-toggle-btn').forEach(b => b.classList.toggle('active', b === btn));
+    const isGrid = btn.dataset.view === 'grid';
+    libraryTable.style.display = isGrid ? 'none' : '';
+    albumGrid.style.display = isGrid ? 'grid' : 'none';
+  });
 </script>
 {% endblock %}

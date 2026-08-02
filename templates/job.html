@@ -144,6 +144,34 @@
   <p class="empty">No usable tracks found in that CSV.</p>
   <a class="btn secondary" href="{{ url_for('import_playlist_page') }}">Back</a>
   {% endif %}
+{% elif job.status == 'done' and job.kind == 'library_integrity_check' %}
+  {% if job.result %}
+  {% set not_fixable = ["zero-byte file", "unreadable (corrupt)", "cover art unreadable (corrupt)", "malformed ID3 tags (corrupt)"] %}
+  {% set fixable_count = namespace(n=0) %}
+  <h2>Damaged files</h2>
+  <form method="post" action="{{ url_for('library_fix_integrity') }}">
+    <input type="hidden" name="scan_job_id" value="{{ job.id }}">
+    {% for path, problems in job.result %}
+    {# A row only gets a checkbox when EVERY problem on it is fixable - a zero-byte file also
+       trips "missing cover"/"missing tags" as a side effect of the corrupt audio itself, but
+       repair_file() refuses to touch it, so offering a checkbox there would just be misleading. #}
+    {% set all_fixable = problems|select('in', not_fixable)|list|length == 0 %}
+    {% if all_fixable %}{% set fixable_count.n = fixable_count.n + 1 %}{% endif %}
+    <div class="checkline">
+      {% if all_fixable %}
+      <input type="checkbox" name="idx" value="{{ loop.index0 }}" id="fix{{ loop.index0 }}" checked>
+      <label for="fix{{ loop.index0 }}" style="margin:0">{{ path|library_display_path }}: {{ problems|join(', ') }}</label>
+      {% else %}
+      <span class="hint">{{ path|library_display_path }}: {{ problems|join(', ') }} (not auto-fixable)</span>
+      {% endif %}
+    </div>
+    {% endfor %}
+    <button type="submit">Fix {{ fixable_count.n }} selected file(s)</button>
+  </form>
+  {% else %}
+  <p class="empty">No damaged files found.</p>
+  <a class="btn secondary" href="{{ url_for('library_page') }}">Back</a>
+  {% endif %}
 {% elif job.status in ('done', 'error') %}
   <a class="btn secondary" href="{{ job.return_url or url_for('home') }}">Back</a>
 {% endif %}

@@ -14,7 +14,10 @@ import sys
 from collections import defaultdict
 from datetime import datetime
 
+import music_age
+import music_genre
 import music_log
+import organize_new_music as organizer  # SINGLES_ALBUM
 from config import DASHBOARD_PATH as OUTPUT_PATH
 from config import LIBRARY_DIR
 
@@ -62,14 +65,15 @@ def _human_size(num_bytes):
 
 # Walk LIBRARY_DIR (artist/album/*.mp3 layout, see organize_new_music.py) and
 # total up on-disk mp3 size per artist. Returns (per-artist totals sorted
-# descending by size, overall total bytes, artist count, album count).
+# descending by size, overall total bytes, artist count, album count, track count).
 def compute_storage_report():
     artist_totals = defaultdict(int)
     total_bytes = 0
     artist_count = 0
     album_count = 0
+    track_count = 0
     if not os.path.isdir(LIBRARY_DIR):
-        return {}, 0, 0, 0
+        return {}, 0, 0, 0, 0
 
     # Walk every artist folder in the library.
     for artist in os.listdir(LIBRARY_DIR):
@@ -90,9 +94,50 @@ def compute_storage_report():
                 size = os.path.getsize(os.path.join(album_path, name))
                 artist_totals[artist] += size
                 total_bytes += size
+                track_count += 1
 
     sorted_totals = dict(sorted(artist_totals.items(), key=lambda kv: -kv[1]))
-    return sorted_totals, total_bytes, artist_count, album_count
+    return sorted_totals, total_bytes, artist_count, album_count, track_count
+
+
+# Count owned artists per genre, via music_genre.read_artist_genre() (peeks each artist's
+# representative first track's ID3 genre tag - cheap, local, no network, same read the Library
+# page already does live). An artist with no genre tag anywhere counts under "Unknown", same
+# convention the Library page uses. Returned sorted most-common genre first.
+def compute_genre_mix():
+    counts = defaultdict(int)
+    if not os.path.isdir(LIBRARY_DIR):
+        return counts
+    for artist in os.listdir(LIBRARY_DIR):
+        artist_path = os.path.join(LIBRARY_DIR, artist)
+        if not os.path.isdir(artist_path):
+            continue
+        genre = music_genre.read_artist_genre(artist_path) or "Unknown"
+        counts[genre] += 1
+    return dict(sorted(counts.items(), key=lambda kv: -kv[1]))
+
+
+# Count owned albums per decade, via music_age's cache-only album release years
+# (music_age.cached_album_release_year - never touches the network) bucketed with
+# music_age.decade_for_year, the one shared decade-bucketing helper the Library page's own
+# decade-browse links use too. An album with no cached year yet just isn't counted - same
+# "unknown means not shown" convention the rest of this dashboard's charts use.
+def compute_decade_mix():
+    counts = defaultdict(int)
+    if not os.path.isdir(LIBRARY_DIR):
+        return counts
+    for artist in os.listdir(LIBRARY_DIR):
+        artist_path = os.path.join(LIBRARY_DIR, artist)
+        if not os.path.isdir(artist_path):
+            continue
+        for album in os.listdir(artist_path):
+            if album == organizer.SINGLES_ALBUM or not os.path.isdir(os.path.join(artist_path, album)):
+                continue
+            year = music_age.cached_album_release_year(artist, album)
+            decade = music_age.decade_for_year(year)
+            if decade is not None:
+                counts[f"{decade}s"] += 1
+    return dict(sorted(counts.items()))
 
 
 # Roll the track log and agent usage log up into one summary dict per batch.
@@ -190,6 +235,55 @@ def render_storage_bar_chart(artist_totals):
         rows.append(f"""
         <div class="bar-row">
           <div class="bar-row-label">{_esc(artist)}</div>
+          <div class="bar-track">
+            <div class="bar-fill" style="width:{pct}%; --bar-color:{STORAGE_BAR_COLOR}; --bar-color-dark:{STORAGE_BAR_COLOR_DARK};"></div>
+          </div>
+          <div class="bar-row-value">{_human_size(size)}</div>
+        </div>""")
+    return "\n".join(rows)
+
+
+# Render a generic "label -> count" horizontal bar chart as HTML - same bar-row/bar-track/
+# bar-fill markup as render_storage_bar_chart above, just with a plain integer value instead of a
+# byte count, so it's reusable for both the genre-mix and decade-mix charts below without
+# duplicating the row-rendering loop for each.
+def render_count_bar_chart(counts, limit=10):
+    if not counts:
+        return '<p class="empty">Not enough cached data yet.</p>'
+    top = list(counts.items())[:limit]
+    # Work out the biggest count, to scale every bar's width against it.
+    max_count = max(c for _label, c in top) or 1
+    rows = []
+    for label, count in top:
+        pct = max(2, round((count / max_count) * 100))
+        rows.append(f"""
+        <div class="bar-row">
+          <div class="bar-row-label">{_esc(label)}</div>
+          <div class="bar-track">
+            <div class="bar-fill" style="width:{pct}%; --bar-color:{STORAGE_BAR_COLOR}; --bar-color-dark:{STORAGE_BAR_COLOR_DARK};"></div>
+          </div>
+          <div class="bar-row-value">{count}</div>
+        </div>""")
+    return "\n".join(rows)
+
+
+# Render the library's total-size-over-time growth history as a bar chart (one bar per logged
+# snapshot, oldest of the most recent `limit` first) - same bar-row markup as the other charts on
+# this page. render_growth_table below already shows this same size_rows data as a table; this is
+# just a chart-shaped view of it, per the brief's "reuse the existing bar-chart CSS pattern" ask.
+def render_growth_bar_chart(size_rows, limit=12):
+    if not size_rows:
+        return '<p class="empty">No size history logged yet.</p>'
+    ordered = sorted(size_rows, key=lambda r: r["timestamp"])[-limit:]
+    # Work out the biggest snapshot's size, to scale every bar's width against it.
+    max_bytes = max((int(r["total_bytes"] or 0) for r in ordered), default=0) or 1
+    rows = []
+    for r in ordered:
+        size = int(r["total_bytes"] or 0)
+        pct = max(2, round((size / max_bytes) * 100))
+        rows.append(f"""
+        <div class="bar-row">
+          <div class="bar-row-label">{_esc(r['timestamp'].split('T')[0])}</div>
           <div class="bar-track">
             <div class="bar-fill" style="width:{pct}%; --bar-color:{STORAGE_BAR_COLOR}; --bar-color-dark:{STORAGE_BAR_COLOR_DARK};"></div>
           </div>
@@ -352,9 +446,13 @@ def build_html():
     lifetime_exact_cost = sum(r["cost_usd"] for r in exact_rows)
 
     # Walk the library on disk for the storage section, and read its growth history.
-    artist_totals, total_storage_bytes, artist_count, album_count = compute_storage_report()
+    artist_totals, total_storage_bytes, artist_count, album_count, track_count = compute_storage_report()
     size_rows = music_log.read_size_rows()
     biggest_artist = next(iter(artist_totals), None)
+
+    # Library composition: genre mix (live ID3 read) and decade mix (music_age's cached years).
+    genre_mix = compute_genre_mix()
+    decade_mix = compute_decade_mix()
 
     # Compute the top-line totals for the stat tile row.
     total_added = sum(b["added"] for b in batches.values())
@@ -372,6 +470,7 @@ def build_html():
         render_stat_tile("Total tokens", f"{total_tokens:,}"),
         render_stat_tile("Est. cost (legacy)", f"${total_cost:.4f}", "old blended-rate guess, frozen 2026-07-31"),
         render_stat_tile("Lifetime cost (exact)", f"${lifetime_exact_cost:.4f}", f"{len(exact_rows)} agent calls logged"),
+        render_stat_tile("Total songs", f"{track_count:,}"),
         render_stat_tile("Library size", _human_size(total_storage_bytes), f"{artist_count} artists, {album_count} albums"),
         render_stat_tile("Biggest artist", biggest_artist or "–", _human_size(artist_totals[biggest_artist]) if biggest_artist else ""),
     ])
@@ -481,9 +580,24 @@ def build_html():
     {render_storage_bar_chart(artist_totals)}
   </section>
 
+  <h1 style="font-size:18px; margin:40px 0 4px;">Library Composition</h1>
+  <p class="subtitle" style="margin-bottom:20px;">What's actually in the library right now - genre/decade
+    mix and size growth over time, built from the same on-disk data as the Library page.</p>
+
+  <section>
+    <h2>Genre mix</h2>
+    {render_count_bar_chart(genre_mix)}
+  </section>
+
+  <section>
+    <h2>Decade mix</h2>
+    {render_count_bar_chart(decade_mix)}
+  </section>
+
   <section>
     <h2>Library growth</h2>
-    <div class="table-scroll">{render_growth_table(size_rows)}</div>
+    {render_growth_bar_chart(size_rows)}
+    <div class="table-scroll" style="margin-top:16px">{render_growth_table(size_rows)}</div>
   </section>
 
   <section>
@@ -522,7 +636,7 @@ def main():
     # Log one growth snapshot per dashboard regen - not from build_html() itself,
     # since webapp.py's dashboard_page() route calls that on every page view and
     # shouldn't spam the history log with one row per visit.
-    _, total_bytes, artist_count, album_count = compute_storage_report()
+    _, total_bytes, artist_count, album_count, _ = compute_storage_report()
     music_log.log_size_snapshot(total_bytes, artist_count, album_count)
 
     print(f"Wrote {OUTPUT_PATH}")
@@ -594,17 +708,48 @@ def _selftest():
         with open(os.path.join(tmp, "Artist A", "Album One", "cover.jpg"), "wb") as f:
             f.write(b"x" * 999)
 
-        artist_totals, total_bytes, artist_count, album_count = compute_storage_report()
+        artist_totals, total_bytes, artist_count, album_count, track_count = compute_storage_report()
         assert artist_totals == {"Artist A": 300, "Artist B": 50}  # sorted descending by size
         assert total_bytes == 350
         assert artist_count == 2
         assert album_count == 3
+        assert track_count == 3
+
+        # Check compute_genre_mix()/compute_decade_mix() against the same scratch library, by
+        # swapping out the underlying per-artist/per-album lookups (same monkeypatch idea
+        # music_genre.py's own selftest uses for _itunes_genre_lookup) rather than touching
+        # either module's real on-disk cache.
+        real_read_genre = music_genre.read_artist_genre
+        real_cached_year = music_age.cached_album_release_year
+        music_genre.read_artist_genre = lambda artist_path: "Rock" if "Artist A" in artist_path else None
+        music_age.cached_album_release_year = lambda artist, album: 1994 if album == "Album One" else None
+        try:
+            genre_mix = compute_genre_mix()
+            assert genre_mix.get("Rock") == 1     # Artist A
+            assert genre_mix.get("Unknown") == 1  # Artist B (no genre)
+            decade_mix = compute_decade_mix()
+            assert decade_mix == {"1990s": 1}  # only Album One has a cached year; Singles excluded
+        finally:
+            music_genre.read_artist_genre = real_read_genre
+            music_age.cached_album_release_year = real_cached_year
 
         # An empty/missing library directory returns all zeros, not an error.
         empty_dir = os.path.join(tmp, "does-not-exist")
         LIBRARY_DIR = empty_dir
-        assert compute_storage_report() == ({}, 0, 0, 0)
+        assert compute_storage_report() == ({}, 0, 0, 0, 0)
+        assert compute_genre_mix() == {}
+        assert compute_decade_mix() == {}
     LIBRARY_DIR = real_library_dir
+
+    # Render functions: pure, no disk - the generic count bar chart and the growth bar chart.
+    assert render_count_bar_chart({}) == '<p class="empty">Not enough cached data yet.</p>'
+    assert "Rock" in render_count_bar_chart({"Rock": 5, "Jazz": 2})
+    assert render_growth_bar_chart([]) == '<p class="empty">No size history logged yet.</p>'
+    growth_html = render_growth_bar_chart([
+        {"timestamp": "2026-01-01T00:00:00", "total_bytes": "100", "artist_count": "1", "album_count": "1"},
+        {"timestamp": "2026-01-02T00:00:00", "total_bytes": "200", "artist_count": "2", "album_count": "2"},
+    ])
+    assert "2026-01-02" in growth_html and "200 B" in growth_html
 
     print("All self-tests passed.")
 

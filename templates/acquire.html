@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Acquire{% endblock %}
+{% block content %}
+<h1>Acquire</h1>
+<p class="subtitle">Ways to find and pull new tracks into the library.</p>
+
+<div class="card">
+  <h2 style="margin-top:0"><a href="{{ url_for('recommend_page') }}">Get new music</a></h2>
+  <p>Runs the same music-pipeline recommendation logic you'd get by asking Claude Code in chat, from a headless call. Nothing downloads until you approve the list on the next page.</p>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0"><a href="{{ url_for('fetch_page') }}">Fetch specific tracks</a></h2>
+  <p>For when you already know exactly what you want - one "Artist - Title" per line.</p>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0"><a href="{{ url_for('artist_page') }}">Browse an artist's discography</a></h2>
+  <p>Looks up an artist's full album discography via iTunes and compares it against what you already own, so you can fetch whichever albums are missing.</p>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0"><a href="{{ url_for('gaps_page') }}">Find incomplete albums</a></h2>
+  <p>Compares every album you own against its official tracklist. Read-only until you choose to fill something in.</p>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0"><a href="{{ url_for('import_playlist_page') }}">Import a Spotify playlist</a></h2>
+  <p>Upload an Exportify CSV export of a Spotify playlist. Checks every track against what's already in the library, fetches whatever's missing, then builds a matching Navidrome playlist in the same order.</p>
+</div>
+{% endblock %}

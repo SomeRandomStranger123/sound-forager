@@ -1,6 +1,17 @@
 {% extends "base.html" %}
 {% block title %}Remove{% endblock %}
 {% block content %}
+{% if undo_batch %}
+<div class="flash" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+  <span>Removed to Trash.</span>
+  <span style="display:flex; align-items:center; gap:8px;">
+    <form method="post" action="{{ url_for('undo_revert', batch_id=undo_batch) }}" class="inline">
+      <button type="submit" class="secondary" style="margin-top:0;">Undo</button>
+    </form>
+    <button type="button" class="age-clear" title="Dismiss" onclick="this.closest('.flash').remove()">&times;</button>
+  </span>
+</div>
+{% endif %}
 <h1>Remove</h1>
 <p class="subtitle">Browse artist &rarr; album (or Singles) &rarr; track, check any mix of
   artists/albums/tracks, and remove them all in one confirm step. Nothing is ever deleted

@@ -44,10 +44,11 @@ styling - nothing was split out into separate CSS files or a build step.
 
 ## Running this clone
 
-This repo currently has **two working ways to launch it**, and they behave
-very differently - know which one you're starting before you click anything:
+This repo has **two working ways to launch it**, on two different ports so
+they can safely run at once, and they behave very differently - know which
+one you're starting before you click anything:
 
-- **Safe demo mode** - `python sandbox_bootstrap.py --port 5051` - fully
+- **Safe demo mode** - `python sandbox_bootstrap.py --port 5052` - fully
   isolated from your real data. `MUSIC_ROOT` and every path derived from it
   (library, Incoming, Trash, logs, caches) are redirected into a disposable
   `_sandbox_data\` folder next to this clone; real Navidrome network calls
@@ -65,13 +66,21 @@ very differently - know which one you're starting before you click anything:
 - **Real mode** - `python webapp.py --port 5051` - identical to the
   original app's real behavior: reads and writes your actual library, your
   actual discovery log/agent DB, and talks to your actual live Navidrome
-  server. No safety net of any kind. This is what `.claude\launch.json`
-  currently points at.
+  server. No safety net of any kind.
 
-**Switching between them is a one-line edit** to `.claude\launch.json`'s
-`runtimeArgs` - swap `["sandbox_bootstrap.py", "--port", "5051"]` for
-`["webapp.py", "--port", "5051"]`, or back, depending on which mode you want
-launched.
+**Both modes have a permanent, named entry in the top-level
+`C:\code\.claude\launch.json`** (the one Claude Code's preview tooling reads
+from the `C:\code` working directory), so switching no longer requires
+editing any file:
+
+| Mode | Launch config name | Port | Command (run from this folder) |
+| --- | --- | --- | --- |
+| Sandbox (fake data) | `music-redesign-sandbox` | 5052 | `python sandbox_bootstrap.py --port 5052` |
+| Real (your actual data) | `music-redesign-real` | 5051 | `python webapp.py --port 5051` |
+
+If you're asking Claude Code to launch this for you, tell it which one you
+want ("sandbox" or "real") - it should ask if you don't specify, rather than
+picking for you.
 
 **Real mode has zero isolation - treat it with the same care as the
 original app.** Every Remove/Undo/Playlist action and every Settings save is
@@ -79,9 +88,10 @@ fully live against your real library, real Navidrome server, and real
 Windows registry/Credential Manager entries, exactly as if you'd run the
 original app directly. Because Real mode reads and writes the exact same
 real files, database, and registry keys the original `C:\code\Music` app
-uses, **the two must never run at the same time** - doing so risks both
-instances reading/writing the same on-disk state and stepping on each
-other.
+uses, **Real mode here and the original `C:\code\Music` app must never run
+at the same time** - doing so risks both instances reading/writing the same
+on-disk state and stepping on each other. Sandbox mode has no such
+restriction since it never touches real state.
 
 ## Why this exists
 
@@ -133,6 +143,13 @@ streams are themselves encoded at - re-encoding can't add back detail that
 isn't in the source. That's good enough to fill out a library and put new
 tracks in front of you, but it isn't a lossless rip or a purchased copy, and
 you shouldn't treat it as one.
+
+By default, downloads use YouTube's `android` client, since the `web` client
+now requires a PO token (a proof-of-origin token) for its best formats and
+otherwise falls back to a lower-bitrate format. If you set
+`YTDLP_COOKIES_FROM_BROWSER` or `YTDLP_COOKIES_FILE` (see **Configuration**
+below), a real logged-in session stands in for the PO token, letting yt-dlp
+use the `web` client and its higher-bitrate formats instead.
 
 ## A note on legality
 
@@ -188,6 +205,8 @@ to point it at your own layout:
 | `MUSIC_DASHBOARD_PATH` | Just the generated dashboard HTML file. |
 | `MUSIC_BLACKLIST_PATH` | Just the artist blacklist CSV. |
 | `MUSIC_AGE_CACHE_PATH` | Just the artist/album age lookup cache. |
+| `YTDLP_COOKIES_FROM_BROWSER` | Use this browser's cookies for yt-dlp (e.g. `chrome`, `firefox`, `edge`, optionally `browser:profile`) - unlocks YouTube's higher-quality `web` client, see **Audio quality** above. |
+| `YTDLP_COOKIES_FILE` | Same, but from a static exported `cookies.txt` instead of a live browser. Ignored if `YTDLP_COOKIES_FROM_BROWSER` is also set. |
 
 For the common case - pointing the whole layout at one folder - run
 `set_music_root.py` instead of setting `MUSIC_ROOT` by hand:

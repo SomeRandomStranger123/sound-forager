@@ -286,6 +286,16 @@ def year_to_age(year):
     return datetime.now().year - year
 
 
+# Bucket a year down to its decade (1994 -> 1990), or None if there's no year to work from. The
+# one shared bucketing helper for decade-browsing - both the Library page's decade filter/links
+# (webapp.py's /library) and the dashboard's decade-mix chart (dashboard.py) call this so they
+# always agree on what "the 1990s" means.
+def decade_for_year(year):
+    if year is None:
+        return None
+    return year // 10 * 10
+
+
 # Every (artist, album_or_None) pair in `artist_albums` (same (artist_name, [album_name, ...])
 # shape webapp.py's library walk builds) that has no cache entry yet at all, in either
 # section - album_or_None is None for the artist itself, an album name for one of their
@@ -429,6 +439,12 @@ def _selftest():
     # Check the year-to-age conversion, including the None-in/None-out case.
     assert year_to_age(datetime.now().year - 10) == 10
     assert year_to_age(None) is None
+
+    # Check decade bucketing, including the None-in/None-out case.
+    assert decade_for_year(1994) == 1990
+    assert decade_for_year(2000) == 2000
+    assert decade_for_year(2009) == 2000
+    assert decade_for_year(None) is None
 
     # Check entry-shape normalization: an old-format bare int/None reads as source "api",
     # same as a new-format dict explicitly tagged "api".

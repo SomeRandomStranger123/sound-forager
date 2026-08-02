@@ -5,13 +5,53 @@
 <p class="subtitle">Point-and-click front end for the library at <code>{{ library_dir }}</code>.</p>
 
 <div class="stat-row">
-  <div class="stat-tile"><div class="stat-label">Batches</div><div class="stat-value">{{ stats.batches }}</div></div>
+  <div class="stat-tile"><div class="stat-label">Artists in library</div><div class="stat-value">{{ stats.artists }}</div></div>
+  <div class="stat-tile"><div class="stat-label">Total songs</div><div class="stat-value">{{ stats.total_songs }}</div></div>
+  <div class="stat-tile"><div class="stat-label">Library size</div><div class="stat-value">{{ stats.library_size }}</div></div>
+  <div class="stat-tile"><div class="stat-label">Biggest artist</div><div class="stat-value">{{ stats.biggest_artist }}</div>
+    {% if stats.biggest_artist_size %}<div class="stat-sub">{{ stats.biggest_artist_size }}</div>{% endif %}</div>
   <div class="stat-tile"><div class="stat-label">Tracks added</div><div class="stat-value">{{ stats.added }}</div>
-    <div class="stat-sub">{{ stats.duplicate }} duplicate, {{ stats.failed }} failed</div></div>
-  <div class="stat-tile"><div class="stat-label">Total tokens</div><div class="stat-value">{{ stats.tokens }}</div></div>
-  <div class="stat-tile"><div class="stat-label">Est. cost</div><div class="stat-value">{{ stats.cost }}</div>
-    <div class="stat-sub">API list pricing, not an actual bill</div></div>
+    <div class="stat-sub">{{ stats.duplicate }} duplicate, {{ stats.failed }} failed, all-time</div></div>
+  <div class="stat-tile"><div class="stat-label">Last added</div><div class="stat-value">{{ stats.last_added_when or "—" }}</div>
+    {% if stats.last_added_count %}<div class="stat-sub">{{ stats.last_added_count }} track(s) that batch</div>{% endif %}</div>
 </div>
+
+<div class="card">
+  <h2 style="margin-top:0">Recently added</h2>
+  {% if recent_tracks %}
+  <table>
+    <thead><tr><th>Artist</th><th>Title</th><th>Album</th></tr></thead>
+    <tbody>
+      {% for t in recent_tracks %}
+      <tr><td>{{ t.artist }}</td><td>{{ t.title }}</td><td>{{ t.album }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">Nothing added yet - use "Get new music" below to get started.</p>
+  {% endif %}
+</div>
+
+{% if library_health %}
+<div class="card" id="library-health-card">
+  <h2 style="margin-top:0">Library health</h2>
+  {% if library_health.flagged_count %}
+  <p><a href="{{ url_for('library_page', issues=1) }}">{{ library_health.flagged_count }} artist(s) have flagged issues</a>
+    ({% if library_health.integrity_scanned %}integrity check{% endif %}{% if library_health.integrity_scanned and library_health.duplicate_scanned %} + {% endif %}{% if library_health.duplicate_scanned %}duplicate check{% endif %}).</p>
+  {% else %}
+  <p>
+    {% if library_health.integrity_scanned and library_health.duplicate_scanned %}
+      Integrity and duplicate checks have both run - nothing currently flagged.
+    {% elif library_health.integrity_scanned %}
+      Integrity check has run (nothing flagged) - duplicate check hasn't been run yet.
+    {% else %}
+      Duplicate check has run (nothing flagged) - integrity check hasn't been run yet.
+    {% endif %}
+    <a href="{{ url_for('library_page') }}">Run a check</a>.
+  </p>
+  {% endif %}
+</div>
+{% endif %}
 
 <div class="card">
   <h2 style="margin-top:0">Get new music</h2>
@@ -33,5 +73,13 @@
   <a href="{{ url_for('undo_page') }}">undo</a> a batch you didn't mean to add,
   check the <a href="{{ url_for('dashboard_page') }}">dashboard</a>, or
   browse your <a href="{{ url_for('library_page') }}">library</a>.</p>
+</div>
+
+<p class="hint" style="margin:24px 0 8px">Usage &amp; cost</p>
+<div class="stat-row">
+  <div class="stat-tile"><div class="stat-label">Batches</div><div class="stat-value">{{ stats.batches }}</div></div>
+  <div class="stat-tile"><div class="stat-label">Total tokens</div><div class="stat-value">{{ stats.tokens }}</div></div>
+  <div class="stat-tile"><div class="stat-label">Est. cost</div><div class="stat-value">{{ stats.cost }}</div>
+    <div class="stat-sub">API list pricing, not an actual bill</div></div>
 </div>
 {% endblock %}

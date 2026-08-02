@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Edit Metadata{% endblock %}
+{% block content %}
+<h1>Edit metadata</h1>
+<p class="subtitle">{{ artist }} / {{ album }} - {{ track_count }} track(s). This overwrites the tag on every
+  track in this album, even if it already has a value - unlike every other tag-writer in this app, this
+  form is NOT additive-only. Nothing is written until you submit below.</p>
+
+{% if track_count == 0 %}
+<p class="empty">No tracks found for this album.</p>
+<a class="btn secondary" href="{{ url_for('library_page') }}">Back</a>
+{% else %}
+<form method="post" action="{{ url_for('library_edit_page') }}">
+  <input type="hidden" name="artist" value="{{ artist }}">
+  <input type="hidden" name="album" value="{{ album }}">
+
+  <label for="genre">Genre</label>
+  <input type="text" id="genre" name="genre" value="{{ preview.genre }}">
+
+  <label for="album_name">Album title</label>
+  <input type="text" id="album_name" name="album_name" value="{{ preview.album }}">
+
+  <label for="year">Year</label>
+  <input type="text" id="year" name="year" value="{{ preview.year }}">
+
+  <p class="hint">Only fields you actually change from what's shown above get written - an untouched field
+    is left alone on every track. Change a field to blank to clear that tag everywhere; Year must be a
+    4-digit number (e.g. 1999).</p>
+
+  <button type="submit">Apply to {{ track_count }} track(s)</button>
+  <a class="btn secondary" href="{{ url_for('library_page') }}">Cancel</a>
+</form>
+{% endif %}
+{% endblock %}

@@ -154,12 +154,13 @@ def remove(artist, album=None, track=None, batch_id=None):
         if not os.path.exists(path):
             continue
         trashed = unique_path(os.path.join(TRASH_DIR, os.path.basename(path)))
+        size = os.path.getsize(path)  # logged so undo_batch.py can catch a reused Trash filename later.
         album_dir = os.path.dirname(path)
         shutil.move(path, trashed)
         _remove_if_empty(album_dir)  # clean up the now-empty album folder...
         _remove_if_empty(os.path.dirname(album_dir))  # ...and the artist folder, if it's empty too
         music_log.log_event(batch_id, "remove", "removed", artist=artist, album=album or "",
-                             title=track or "", dest_path=trashed, note=f"was {path}")
+                             title=track or "", dest_path=trashed, note=f"was {path}", size=size)
         removed += 1
     return removed
 

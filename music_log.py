@@ -28,7 +28,7 @@ from config import LOG_PATH, AGENT_LOG_PATH, AGENT_DB_PATH, BLACKLIST_PATH, SIZE
 
 # Set global variables - track log
 # LOG_PATH and AGENT_LOG_PATH come from config.py (env-var overridable).
-FIELDS = ["timestamp", "batch_id", "stage", "status", "query", "artist", "title", "album", "dest_path", "note"]  # Column order for the track log.
+FIELDS = ["timestamp", "batch_id", "stage", "status", "query", "artist", "title", "album", "dest_path", "note", "size"]  # Column order for the track log. "size" appended at the end (blank for every stage but "remove") so a pre-existing log's already-written header/rows aren't reshuffled.
 
 # Set global variables - agent usage log
 AGENT_FIELDS = ["timestamp", "batch_id", "phase", "agent_role", "model", "tokens", "duration_ms", "estimated_cost_usd"]  # Column order for the agent usage log.
@@ -67,8 +67,13 @@ def new_batch_id():
     return datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
-# Append one row to the track log for a single file/stage/status event.
-def log_event(batch_id, stage, status, query="", artist="", title="", album="", dest_path="", note=""):
+# Append one row to the track log for a single file/stage/status event. `size` is the
+# moved file's byte size at the time of the event (remove_music.remove() passes this on
+# every "removed" row) - undo_batch.py's restore path compares it against the Trash file's
+# current size to catch a Trash filename slot that's since been reused by a different file.
+# Left blank by every caller that has no size to log (which read_rows() callers must treat
+# as "no check possible", not "confirmed empty file").
+def log_event(batch_id, stage, status, query="", artist="", title="", album="", dest_path="", note="", size=""):
     with _lock:
         # Check whether the file exists yet, so we know if a header row is needed.
         is_new = not os.path.exists(LOG_PATH)
@@ -89,6 +94,7 @@ def log_event(batch_id, stage, status, query="", artist="", title="", album="", 
                 "album": album,
                 "dest_path": dest_path,
                 "note": str(note)[:300],
+                "size": size,
             })
 
 

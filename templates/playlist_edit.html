@@ -1,0 +1,159 @@
+{#
+  Manage tab's row-level drill-down - edit one existing Navidrome playlist's tracks. Top half is
+  a checkbox table of the playlist's current (ordered) tracks, same visual pattern as
+  playlist_confirm.html's own table, posting to the index-based remove route below. Bottom half
+  reuses the exact Manual-pick search-and-pick widget from playlist.html, just posting to this
+  playlist's own /add route instead of /playlist/create.
+#}
+{% extends "base.html" %}
+{% block title %}Edit Playlist{% endblock %}
+{% block content %}
+<h1>Edit "{{ playlist.name }}"</h1>
+<p class="subtitle">{{ playlist.song_count }} track(s) currently on the server.</p>
+
+<div class="card">
+  <h2>Current tracks</h2>
+  {% if tracks %}
+  <form method="post" action="{{ url_for('playlist_manage_edit_remove', playlist_id=playlist.id) }}">
+    <table>
+      <thead><tr><th></th><th>Track</th><th>Album</th></tr></thead>
+      <tbody>
+      {% for t in tracks %}
+        <tr>
+          <td>
+            <input type="checkbox" name="idx" value="{{ loop.index0 }}" id="et{{ loop.index0 }}" checked>
+            <!-- This position's track id, always submitted regardless of checkbox state - lets
+                 the remove route re-verify the playlist hasn't shifted since this page loaded
+                 before trusting "position N" to mean what it meant when this row was rendered. -->
+            <input type="hidden" name="tid" value="{{ t.id }}">
+          </td>
+          <td><label for="et{{ loop.index0 }}" style="margin:0">{{ t.artist }} - {{ t.title }}</label></td>
+          <td>{{ t.album }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <div class="hint">Unchecked tracks are removed from this playlist on submit - your library files are untouched either way.</div>
+    <button type="submit">Remove unchecked</button>
+  </form>
+  {% else %}
+  <p class="empty">This playlist has no tracks yet.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Add tracks</h2>
+  <form method="post" action="{{ url_for('playlist_manage_edit_add', playlist_id=playlist.id) }}" id="editAddForm">
+    <label for="edit-search">Search your library</label>
+    <input type="text" id="edit-search" placeholder="Start typing an artist or title..." autocomplete="off">
+    <div id="editSearchResults" style="margin-top:8px;"></div>
+
+    <label style="margin-top:24px;">Selected tracks</label>
+    <div class="hint" id="editSelectedCount">0 selected</div>
+    <div id="editChips" style="margin-top:8px;"></div>
+    <div id="editHiddenInputs"></div>
+
+    <button type="submit">Add selected</button>
+  </form>
+</div>
+
+<a class="btn secondary" href="{{ url_for('playlist_page', view='manage') }}">Back to Manage</a>
+
+<!-- Same search-and-pick widget as playlist.html's Manual-pick panel (see that file's own copy
+     for the full explanation of the debounce/chip-tray/hidden-input plumbing) - copied rather
+     than shared, since it's only ~60 lines of DOM wiring against two different element-id sets
+     and two different form targets. -->
+<script>
+  (function () {
+    var searchBox = document.getElementById('edit-search');
+    var resultsBox = document.getElementById('editSearchResults');
+    var chipsBox = document.getElementById('editChips');
+    var hiddenBox = document.getElementById('editHiddenInputs');
+    var countEl = document.getElementById('editSelectedCount');
+    var selected = [];  // {id, artist, title} - client-side only until the form actually submits
+    var debounceTimer = null;
+
+    // Re-render the chip tray + hidden song_id inputs from the current `selected` array.
+    function renderChips() {
+      chipsBox.innerHTML = '';
+      hiddenBox.innerHTML = '';
+      selected.forEach(function (t) {
+        var chip = document.createElement('span');
+        chip.className = 'track-chip';
+        chip.appendChild(document.createTextNode(t.artist + ' - ' + t.title));
+        var x = document.createElement('button');
+        x.type = 'button';
+        x.textContent = '×';  // "x" - removes this track from the selection
+        x.addEventListener('click', function () {
+          selected = selected.filter(function (s) { return s.id !== t.id; });
+          renderChips();
+        });
+        chip.appendChild(x);
+        chipsBox.appendChild(chip);
+
+        var hidden = document.createElement('input');
+        hidden.type = 'hidden';
+        hidden.name = 'song_id';
+        hidden.value = t.id;
+        hiddenBox.appendChild(hidden);
+      });
+      countEl.textContent = selected.length + ' selected';
+    }
+
+    // Render one row per search result, minus anything already added to the selection.
+    function renderResults(tracks) {
+      resultsBox.innerHTML = '';
+      var selectedIds = selected.map(function (s) { return s.id; });
+      tracks.filter(function (t) { return selectedIds.indexOf(t.id) === -1; }).forEach(function (t) {
+        var row = document.createElement('div');
+        row.className = 'track-search-result';
+        var label = document.createElement('span');
+        label.textContent = t.artist + ' - ' + t.title + (t.album ? ' (' + t.album + ')' : '');
+        var addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'btn secondary';
+        addBtn.style.margin = '0';
+        addBtn.textContent = '+ Add';
+        addBtn.addEventListener('click', function () {
+          selected.push(t);
+          renderChips();
+          row.remove();  // can't double-add - it's gone from the visible results now
+        });
+        row.appendChild(label);
+        row.appendChild(addBtn);
+        resultsBox.appendChild(row);
+      });
+    }
+
+    // Swap resultsBox's content for a single plain-text status line - textContent only, since
+    // the error string can carry verbatim text from Navidrome's own JSON response (or a
+    // MITM'd one) and must never be parsed as HTML.
+    function showStatus(text) {
+      resultsBox.innerHTML = '';
+      var p = document.createElement('p');
+      p.className = 'empty';
+      p.textContent = text;
+      resultsBox.appendChild(p);
+    }
+
+    searchBox.addEventListener('input', function () {
+      clearTimeout(debounceTimer);
+      var q = searchBox.value.trim();
+      if (!q) { resultsBox.innerHTML = ''; return; }
+      debounceTimer = setTimeout(function () {
+        fetch('{{ url_for("playlist_search_tracks") }}?q=' + encodeURIComponent(q))
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            if (data.error) { showStatus(data.error); return; }
+            renderResults(data.tracks || []);
+          })
+          .catch(function () { showStatus('Search failed.'); });
+      }, 250);
+    });
+
+    document.getElementById('editAddForm').addEventListener('submit', function (e) {
+      if (!selected.length) { e.preventDefault(); alert('Pick at least one track first.'); }
+    });
+  })();
+</script>
+{% endblock %}

@@ -26,15 +26,18 @@
       <input type="hidden" name="track" value="{{ s.artist }}{{ sep }}{{ s.album }}{{ sep }}{{ s.track }}">
       {% endif %}
     {% endfor %}
+    {% if return_artist %}
+    <input type="hidden" name="return_artist" value="{{ return_artist }}">
+    {% endif %}
     {% if whole_artists %}
     <label class="checkline"><input type="checkbox" name="blacklist" value="1"> Also stop recommending {{ whole_artists|join(', ') }} in future runs</label>
     {% endif %}
     <button type="submit" class="danger" onclick="return confirm('Move these files to Trash?');">Move to Trash</button>
-    <a class="btn secondary" href="{{ url_for('remove_page') }}">Cancel</a>
+    <a class="btn secondary" href="{{ url_for('library_artist_page', artist=return_artist) if return_artist else url_for('remove_page') }}">Cancel</a>
   </form>
 </div>
 {% else %}
 <p class="empty">Nothing matched the current selection - it may already be gone.</p>
-<a class="btn secondary" href="{{ url_for('remove_page') }}">Back to Remove</a>
+<a class="btn secondary" href="{{ url_for('library_artist_page', artist=return_artist) if return_artist else url_for('remove_page') }}">{{ 'Back to ' ~ return_artist if return_artist else 'Back to Remove' }}</a>
 {% endif %}
 {% endblock %}
