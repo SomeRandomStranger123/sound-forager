@@ -4,6 +4,29 @@
 <h1>Settings</h1>
 <p class="subtitle">Every path comes from <code>config.py</code> (env-var overridable).</p>
 
+<h2 id="checklist">Setup checklist</h2>
+<div class="card">
+  {% if all_required_ok %}
+  <p>Everything required is set up.</p>
+  {% endif %}
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>Requirement</th><th>Why it matters</th><th>Required?</th><th>Status</th></tr></thead>
+    <tbody>
+      {% for item in checklist %}
+      <tr>
+        <td>{% if item.anchor %}<a href="#{{ item.anchor }}">{{ item.name }}</a>{% else %}{{ item.name }}{% endif %}</td>
+        <td>{{ item.reason }}</td>
+        <td>{{ "Required" if item.required else "Optional" }}</td>
+        <td><span class="status-pill {{ 'status-done' if item.configured else 'status-error' }}">{{ "Configured" if item.configured else "Not set" }}</span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <div class="hint">claude CLI and yt-dlp aren't configurable from this app - install each and put it on PATH.</div>
+</div>
+
 <div class="table-scroll">
 <table>
   <thead><tr><th>Setting</th><th>Value</th></tr></thead>
@@ -19,11 +42,12 @@
     <tr><td>Age cache</td><td>{{ paths.AGE_CACHE_PATH }}</td></tr>
     <tr><td>Navidrome</td><td>{{ "Configured" if navidrome_configured else "Not configured" }}</td></tr>
     <tr><td>claude CLI</td><td>{{ "Found on PATH" if claude_available else "Not found on PATH" }}</td></tr>
+    <tr><td>yt-dlp</td><td>{{ "Found on PATH" if ytdlp_available else "Not found on PATH" }}</td></tr>
   </tbody>
 </table>
 </div>
 
-<h2>Change music root</h2>
+<h2 id="music-root">Change music root</h2>
 <div class="card">
   <form method="post" action="{{ url_for('settings_change_root') }}">
     <label for="music_root">New music root folder</label>
@@ -66,10 +90,34 @@
   </form>
 </div>
 
-<h2>Navidrome</h2>
+<h2 id="ytdlp-cookies">yt-dlp cookies</h2>
 <div class="card">
-  <p>Credential setup stays CLI-only on purpose - the password should never pass through
-  a browser form or a chat transcript. Run this in your own terminal once:</p>
-  <pre>python set_navidrome_credentials.py</pre>
+  <p>YouTube's default web client now needs a real cookie to unlock higher-bitrate formats
+  (see <code>fetch_recommendations.py</code>) - without one, downloads fall back to a
+  lower-bitrate format that works without a cookie. Neither field below is a secret (a
+  browser name or a file path), so this is a plain text form like the ones above.</p>
+  <form method="post" action="{{ url_for('settings_change_ytdlp_cookies') }}">
+    <label for="cookies_from_browser">Pull cookies from this browser</label>
+    <input type="text" id="cookies_from_browser" name="cookies_from_browser" value="{{ ytdlp_cookies_from_browser or '' }}" placeholder="e.g. chrome, firefox, chrome:Default">
+    <label for="cookies_file">...or a static cookies.txt file instead</label>
+    <input type="text" id="cookies_file" name="cookies_file" value="{{ ytdlp_cookies_file or '' }}" placeholder="D:\Music\cookies.txt">
+    <div class="hint">Setting both is contradictory - a live browser session wins if both are
+      set. Blank clears a field (feature off, same as today). This running web app won't pick
+      up a change until you restart it, same as MUSIC_ROOT above.</div>
+    <button type="submit">Save</button>
+  </form>
+</div>
+
+<h2 id="navidrome">Navidrome</h2>
+<div class="card">
+  <p>The password should never pass through a browser form or a chat transcript, so
+  clicking below spawns a native window on the machine running this server - the URL,
+  username, and password are typed straight into that window and only touch Windows
+  Credential Manager, never the browser.</p>
+  <form method="post" action="{{ url_for('settings_navidrome_dialog') }}">
+    <div class="hint">A separate window will pop up on this machine - this page will wait
+      until you close it.</div>
+    <button type="submit">Set up Navidrome</button>
+  </form>
 </div>
 {% endblock %}

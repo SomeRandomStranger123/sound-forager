@@ -175,8 +175,12 @@
     padding: 8px 12px;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: var(--page);
+    background: var(--surface-1);
     color: var(--text-primary);
+  }
+  input[type=text]:focus, input[type=number]:focus, textarea:focus, select:focus {
+    border-color: var(--accent);
+    outline: none;
   }
   textarea { min-height: 140px; font-family: ui-monospace, Consolas, monospace; resize: vertical; }
   .checkline { display: flex; align-items: center; gap: 8px; font-size: 13.5px; margin: 8px 0; color: var(--text-primary); }
@@ -243,43 +247,70 @@
   }
   .age-clear:hover { color: var(--danger); border-color: var(--danger); }
   .age-upgrade-check { margin: 0 0 8px; font-size: 12px; }
+  /* Library page's "Refresh Metadata" panel: one radio row per year source, plus a small
+     heading above each of its two groups (Years / Genres). */
+  .radioline { display: flex; align-items: center; gap: 8px; font-size: 13.5px; margin: 4px 0; color: var(--text-primary); }
+  .radioline input { width: auto; }
+  .refresh-group-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-secondary); margin: 8px 0 4px; }
+  .refresh-group-label:first-child { margin-top: 0; }
+  /* Library page's Table/Grid toggle - a pill-shaped segmented control appended to the end of
+     the filter row. Active segment reuses nav's active-link look (accent-tint bg + accent text). */
+  .view-toggle { display: flex; border: 1px solid var(--border); border-radius: 999px; padding: 2px; background: var(--surface-1); }
+  .view-toggle-btn { font: inherit; font-size: 12.5px; font-weight: 700; padding: 6px 14px; margin: 0; border: none; border-radius: 999px; background: none; color: var(--text-secondary); cursor: pointer; box-shadow: none; }
+  .view-toggle-btn.active { background: var(--accent-tint); color: var(--accent); }
+  /* Library page's Grid view - one card per real album, same auto-fit/minmax pattern as
+     .stat-row/.stat-tile above but tuned smaller for a cover-art grid. */
+  .album-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 18px; margin-top: 16px; }
+  .album-card { position: relative; border-radius: 10px; padding: 6px; transition: background 150ms ease, box-shadow 150ms ease, transform 150ms ease; }
+  .album-card:hover { background: var(--surface-1); box-shadow: var(--shadow-card); transform: translateY(-2px); }
+  /* Grid view's quick-delete button - overlays the card's top-right corner, only shown on hover so
+     the grid doesn't look cluttered with a trash icon on every single card at rest. */
+  .album-card-delete { display: none; position: absolute; top: 10px; right: 10px; z-index: 1; font-size: 12px; line-height: 1; padding: 4px 6px; margin: 0; border-radius: 999px; box-shadow: var(--shadow-card); }
+  .album-card:hover .album-card-delete { display: inline-block; }
+  /* Playlist page's Manual pick mode: one row per live search result, plus the removable chips
+     for tracks already added to the selection - same small-pill shape as .age-clear above. */
+  .track-search-result { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; font-size: 13.5px; }
+  .track-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 4px 6px 4px 12px; border-radius: 999px; background: var(--accent-tint); color: var(--accent); margin: 0 6px 6px 0; }
+  .track-chip button { display: inline-block; font: inherit; font-size: 11px; line-height: 1; padding: 2px 6px; margin: 0; border: none; border-radius: 999px; background: transparent; color: inherit; cursor: pointer; }
+  .track-chip button:hover { background: rgba(0,0,0,.08); }
+  .album-cover { position: relative; aspect-ratio: 1 / 1; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); overflow: hidden; }
+  .album-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  /* Sits underneath the <img> - only ever seen once the cover 404s and the image hides itself. */
+  .album-cover-placeholder { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 26px; color: var(--text-muted); }
+  .album-title { margin-top: 8px; font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .album-artist { font-size: 11.5px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>
 </head>
 <body>
 <nav>
   <div class="wrap">
     <a href="{{ url_for('home') }}" {% if active=='home' %}class="active"{% endif %}>Home</a>
-    <!-- library: browsing/organizing what's already owned -->
-    <details class="nav-menu" {% if active in ['library','old_artists'] %}open{% endif %}>
-      <summary {% if active in ['library','old_artists'] %}class="active"{% endif %}>Library</summary>
-      <div class="nav-menu-panel">
-        <a href="{{ url_for('library_page') }}" {% if active=='library' %}class="active"{% endif %}>Library</a>
-        <a href="{{ url_for('old_artists_page') }}" {% if active=='old_artists' %}class="active"{% endif %}>Old Artists</a>
-      </div>
-    </details>
-    <!-- remove: its own peer entry, not nested under Library - spans artist/album/track -->
-    <a href="{{ url_for('remove_page') }}" {% if active=='remove' %}class="active"{% endif %}>Remove</a>
+    <!-- library: browsing/organizing what's already owned - was a dropdown with a "Find
+         Duplicates" sibling link, but that page was just a scan-trigger button with no results
+         view of its own (duplicate findings show as badges on Library's rows/cards instead), so
+         it's gone and a single-item dropdown collapses to a flat link like Acquire/Build Playlist. -->
+    <a href="{{ url_for('library_page') }}" {% if active=='library' %}class="active"{% endif %}>Library</a>
+    <!-- Remove's own nav link was removed to cut tab-overwhelm - its delete flow now lives inline
+         under Library > an artist's own page (library_artist.html). The /remove routes/template
+         still exist and work if linked directly; they're just no longer in the nav. -->
     <!-- playlist: its own peer entry, not nested under Library -->
     <a href="{{ url_for('playlist_page') }}" {% if active=='playlist' %}class="active"{% endif %}>Build Playlist</a>
-    <!-- acquire: finding and pulling in new tracks -->
-    <details class="nav-menu" {% if active in ['recommend','fetch','gaps','artist','import_playlist'] %}open{% endif %}>
-      <summary {% if active in ['recommend','fetch','gaps','artist','import_playlist'] %}class="active"{% endif %}>Acquire</summary>
-      <div class="nav-menu-panel">
-        <a href="{{ url_for('recommend_page') }}" {% if active=='recommend' %}class="active"{% endif %}>Recommendations</a>
-        <a href="{{ url_for('fetch_page') }}" {% if active=='fetch' %}class="active"{% endif %}>Fetch Specific Tracks</a>
-        <a href="{{ url_for('artist_page') }}" {% if active=='artist' %}class="active"{% endif %}>Fetch Artist Discography</a>
-        <a href="{{ url_for('gaps_page') }}" {% if active=='gaps' %}class="active"{% endif %}>Find Incomplete Albums</a>
-        <a href="{{ url_for('import_playlist_page') }}" {% if active=='import_playlist' %}class="active"{% endif %}>Import Spotify Playlist</a>
-      </div>
-    </details>
-    <!-- manage: undo mistakes, check stats, configure the app -->
-    <details class="nav-menu" {% if active in ['undo','dashboard','settings','playlist_manage'] %}open{% endif %}>
-      <summary {% if active in ['undo','dashboard','settings','playlist_manage'] %}class="active"{% endif %}>Manage</summary>
+    <!-- acquire: finding and pulling in new tracks - single landing page, not a dropdown -->
+    <a href="{{ url_for('acquire_page') }}" {% if active=='acquire' %}class="active"{% endif %}>Acquire</a>
+    <!-- manage: undo mistakes, configure the app - real management actions only -->
+    <details class="nav-menu" {% if active in ['undo','settings'] %}open{% endif %}>
+      <summary {% if active in ['undo','settings'] %}class="active"{% endif %}>Manage</summary>
       <div class="nav-menu-panel">
         <a href="{{ url_for('undo_page') }}" {% if active=='undo' %}class="active"{% endif %}>Revert Changes</a>
-        <a href="{{ url_for('playlist_manage_page') }}" {% if active=='playlist_manage' %}class="active"{% endif %}>Manage Playlists</a>
-        <a href="{{ url_for('dashboard_page') }}" {% if active=='dashboard' %}class="active"{% endif %}>Cost Dashboard</a>
         <a href="{{ url_for('settings_page') }}" {% if active=='settings' %}class="active"{% endif %}>Settings</a>
+      </div>
+    </details>
+    <!-- insights: read-only reports, split out of Manage since they aren't management actions -->
+    <details class="nav-menu" {% if active in ['dashboard','stats'] %}open{% endif %}>
+      <summary {% if active in ['dashboard','stats'] %}class="active"{% endif %}>Insights</summary>
+      <div class="nav-menu-panel">
+        <a href="{{ url_for('dashboard_page') }}" title="Cost/token totals, plus library composition charts (genre mix, decade mix, growth over time)" {% if active=='dashboard' %}class="active"{% endif %}>Cost Dashboard</a>
+        <a href="{{ url_for('stats_page') }}" {% if active=='stats' %}class="active"{% endif %}>Listening Stats</a>
       </div>
     </details>
   </div>

@@ -20,6 +20,12 @@
 #     MUSIC_BLACKLIST_PATH=D:\Music\blacklist.csv   overrides just the artist blacklist
 #     MUSIC_AGE_CACHE_PATH=D:\Music\age_cache.json  overrides just the artist/album age cache
 #     MUSIC_SIZE_LOG_PATH=D:\Music\size_history.csv overrides just the storage size history log
+#     MUSIC_QUALITY_CACHE_PATH=D:\Music\quality_cache.json   overrides just the track bitrate cache
+#     MUSIC_TOP_SONGS_CACHE_PATH=D:\Music\top_songs_cache.json  overrides just the Navidrome top-songs cache
+#     MUSIC_INTEGRITY_CACHE_PATH=D:\Music\integrity_cache.json  overrides just the last integrity-scan results cache
+#     MUSIC_DUPLICATE_CACHE_PATH=D:\Music\duplicate_cache.json  overrides just the last duplicate-scan results cache
+#     YTDLP_COOKIES_FROM_BROWSER=chrome              use this browser's cookies for yt-dlp (better audio quality via YouTube's web client) - any browser yt-dlp supports (chrome, firefox, edge, brave, vivaldi, ...), optionally "browser:profile"
+#     YTDLP_COOKIES_FILE=D:\Music\cookies.txt         or a static exported cookies.txt instead of a live browser session - ignored if YTDLP_COOKIES_FROM_BROWSER is also set, since a live browser session wins
 #
 # On Windows, a variable set with `setx` only reaches NEW processes - and
 # some long-lived host/shell processes don't get recreated by what looks
@@ -80,5 +86,11 @@ DASHBOARD_PATH = _env("MUSIC_DASHBOARD_PATH", os.path.join(MUSIC_ROOT, "dashboar
 BLACKLIST_PATH = _env("MUSIC_BLACKLIST_PATH", os.path.join(MUSIC_ROOT, "blacklist.csv"))      # Artists excluded from future recommendations.
 AGE_CACHE_PATH = _env("MUSIC_AGE_CACHE_PATH", os.path.join(MUSIC_ROOT, "age_cache.json"))      # Persistent artist debut year / album release year lookup cache.
 SIZE_LOG_PATH = _env("MUSIC_SIZE_LOG_PATH", os.path.join(MUSIC_ROOT, "size_history.csv"))      # Storage/disk usage snapshot history log.
+QUALITY_CACHE_PATH = _env("MUSIC_QUALITY_CACHE_PATH", os.path.join(MUSIC_ROOT, "quality_cache.json"))       # Persistent per-track bitrate cache (see music_quality.py).
+TOP_SONGS_CACHE_PATH = _env("MUSIC_TOP_SONGS_CACHE_PATH", os.path.join(MUSIC_ROOT, "top_songs_cache.json")) # Persistent Navidrome most-played cache (see /stats).
+INTEGRITY_CACHE_PATH = _env("MUSIC_INTEGRITY_CACHE_PATH", os.path.join(MUSIC_ROOT, "integrity_cache.json"))   # Persistent last-integrity-scan results cache (see library_integrity_check.py).
+DUPLICATE_CACHE_PATH = _env("MUSIC_DUPLICATE_CACHE_PATH", os.path.join(MUSIC_ROOT, "duplicate_cache.json"))   # Persistent last-duplicate-scan results cache (see find_duplicate_albums.py).
 MIN_ARTIST_YEAR = _env("MUSIC_MIN_ARTIST_YEAR", None)  # Optional "don't recommend artists older than this" cutoff for music-pipeline's Phase 1, as a string year or None if unset.
 MUSIC_COST_BUDGET = _env("MUSIC_COST_BUDGET", None)  # Optional soft daily dollar budget for music-pipeline's subagents (exact cost, not tokens), as a string dollar amount or None if unset (feature off, same as today).
+YTDLP_COOKIES_FROM_BROWSER = _env("YTDLP_COOKIES_FROM_BROWSER", None)  # Browser to pull yt-dlp cookies from (e.g. "chrome", "firefox", "chrome:Default"), or None if unset (feature off, same as today).
+YTDLP_COOKIES_FILE = _env("YTDLP_COOKIES_FILE", None)  # Path to a static exported cookies.txt (Netscape format), for when a live browser session isn't wanted.

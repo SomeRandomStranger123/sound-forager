@@ -33,7 +33,8 @@ for _name, _rel in (
     ("MUSIC_LOG_PATH", "discovery_log.csv"), ("MUSIC_AGENT_LOG_PATH", "agent_usage.csv"),
     ("MUSIC_AGENT_DB_PATH", "agent_usage.db"), ("MUSIC_DASHBOARD_PATH", "dashboard.html"),
     ("MUSIC_BLACKLIST_PATH", "blacklist.csv"), ("MUSIC_AGE_CACHE_PATH", "age_cache.json"),
-    ("MUSIC_SIZE_LOG_PATH", "size_history.csv"),
+    ("MUSIC_SIZE_LOG_PATH", "size_history.csv"), ("MUSIC_QUALITY_CACHE_PATH", "quality_cache.json"),
+    ("MUSIC_TOP_SONGS_CACHE_PATH", "top_songs_cache.json"),
 ):
     os.environ[_name] = os.path.join(_SANDBOX_ROOT, _rel)
 
@@ -213,13 +214,17 @@ def write_navidrome_state(tracks):
     os.replace(tmp_path, STATE_PATH)
 
 
+# Build the whole sandbox in one go - library, discovery log, blacklist, size
+# history, and Navidrome state - then print a short summary of what got seeded.
 def main():
+    # Build the fake library on disk first - every other file below derives from its tracks.
     tracks = build_library()
     write_discovery_log(tracks)
     write_blacklist()
     write_size_history(tracks)
     write_navidrome_state(tracks)
 
+    # Print a short summary of what got seeded, for a human running this by hand.
     artist_count = len({t["artist"] for t in tracks})
     album_count = len({(t["artist"], t["album"]) for t in tracks if t["album"] != SINGLES_ALBUM})
     print(f"Seeded {artist_count} artist(s), {album_count} album(s), {len(tracks)} track(s) under {LIBRARY_DIR}")
@@ -227,5 +232,6 @@ def main():
     print("Wrote blacklist.csv, size_history.csv, fake_navidrome_state.json")
 
 
+# Entry point - just run the whole seed build.
 if __name__ == "__main__":
     main()

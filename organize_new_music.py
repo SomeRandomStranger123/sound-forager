@@ -173,16 +173,26 @@ def set_cover(path, mime, data):
     id3.save(path)
 
 
+# Cap on a downloaded artwork response, in bytes - the API only ever returns ~100 KB images, this
+# is just a guard against a slow-drip or oversized response tying up RUN_LOCK indefinitely (the
+# whole app blocks on one running job at a time - see webapp.py's start_job).
+_MAX_ARTWORK_BYTES = 10 * 1024 * 1024
+
+
 # Pull the artwork URL out of an iTunes Search API response, upsized past its default 100x100.
+# Never raises - an unexpected response shape is treated the same as "nothing found".
 def _pick_artwork_url(itunes_json):
-    results = (itunes_json or {}).get("results") or []
-    if not results:
+    try:
+        results = (itunes_json or {}).get("results") or []
+        if not results:
+            return None
+        url = results[0].get("artworkUrl100")
+        if not url:
+            return None
+        # Swap the low-res size token for a much larger one.
+        return url.replace("100x100bb", "1200x1200bb")
+    except (AttributeError, TypeError, IndexError):
         return None
-    url = results[0].get("artworkUrl100")
-    if not url:
-        return None
-    # Swap the low-res size token for a much larger one.
-    return url.replace("100x100bb", "1200x1200bb")
 
 
 # Last-resort lookup when no local cover exists anywhere: query the iTunes
@@ -193,15 +203,21 @@ def fetch_cover_art(artist, term, entity):
     try:
         with urllib.request.urlopen(f"{ITUNES_SEARCH_URL}?{query}", timeout=8) as resp:
             data = json.load(resp)
+        art_url = _pick_artwork_url(data)
     except Exception:
         return None
-    art_url = _pick_artwork_url(data)
-    if not art_url:
+    # Only ever follow an https URL - an unexpected/malformed response could otherwise hand back
+    # a file:// or ftp:// URL for urlopen to read from.
+    if not art_url or not art_url.startswith("https://"):
         return None
-    # Download the actual artwork image bytes.
+    # Download the actual artwork image bytes, capped so an oversized or slow-drip response can't
+    # hang the one shared job lock forever.
     try:
         with urllib.request.urlopen(art_url, timeout=8) as resp:
-            return "image/jpeg", resp.read()
+            data = resp.read(_MAX_ARTWORK_BYTES + 1)
+        if len(data) > _MAX_ARTWORK_BYTES:
+            return None
+        return "image/jpeg", data
     except Exception:
         return None
 
@@ -224,6 +240,7 @@ def write_album_year_if_missing(album_path, year):
     if not os.path.isdir(album_path):
         return 0
     written = 0
+    # Walk every mp3 in the album, filling in a date tag only where one's missing.
     for f in os.listdir(album_path):
         if not f.lower().endswith(".mp3"):
             continue

@@ -101,6 +101,24 @@ def _write_genre_if_missing(track_path, genre):
     return True
 
 
+# Overwrite arbitrary ID3 tags on one track file - NOT additive, unlike every other tag-writer in
+# this codebase (see this module's docstring and organize_new_music.py/fetch_recommendations.py/
+# music_age.py's own writers, all fill-if-missing only). Backs webapp.py's /library/edit bulk-edit
+# form. A field mapped to a falsy value (empty string) clears that tag entirely rather than
+# leaving it untouched; anything else overwrites it verbatim, whatever was already there. `path`
+# must already have been resolved via webapp.py's _list_library_artists() - this function does no
+# path validation of its own, since a raw user-typed artist/album string re-joined into a
+# filesystem path here would be a path-traversal risk (see /library/edit's own docstring).
+def overwrite_tags(path, **fields):
+    tags = organizer.read_tags(path)
+    for key, value in fields.items():
+        if value:
+            tags[key] = str(value)
+        elif key in tags:
+            del tags[key]
+    tags.save()
+
+
 # Walk `artist_paths` ((artist_name, artist_folder_path) pairs) and, for every artist whose
 # representative track has no genre yet, look it up via iTunes and write it onto every track
 # under that artist still missing one. Meant to run as a background job (see webapp.py's
@@ -182,6 +200,16 @@ def _selftest():
         # Album B's untagged track under "Some Artist" is untouched - that artist was already
         # considered "tagged" via Album A, so the backfill never even looked at it.
         assert EasyID3(os.path.join(artist_path, "Album B", "Track.mp3")).get("genre") is None
+
+        # overwrite_tags: NOT additive - overwrites an existing value, and clears a tag entirely
+        # when handed a falsy one, unlike every write above this line in the test.
+        track_path = os.path.join(artist_path, "Album A", "Track.mp3")
+        overwrite_tags(track_path, genre="Reclassified", date="1999")
+        tags = EasyID3(track_path)
+        assert tags["genre"] == ["Reclassified"]  # overwrote "Hip-Hop", not left alone
+        assert tags["date"] == ["1999"]
+        overwrite_tags(track_path, genre="")
+        assert EasyID3(track_path).get("genre") is None  # cleared, not set to a literal ""
 
     print("All self-tests passed.")
 

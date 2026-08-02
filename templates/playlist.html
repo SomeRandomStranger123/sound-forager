@@ -1,112 +1,347 @@
 {% extends "base.html" %}
 {% block title %}Playlist{% endblock %}
 {% block content %}
-<h1>Build a playlist</h1>
-<p class="subtitle">Three ways to build a real Navidrome playlist - nothing gets fetched, only what you already own gets used. Nothing is created in Navidrome until you confirm a proposed tracklist.</p>
+<h1>Playlists</h1>
+<p class="subtitle">Build a real Navidrome playlist, or manage the ones already on the server.</p>
 
-<details class="playlist-tab" open>
-  <summary>Seed tracks (AI similarity)</summary>
-  <div class="card">
-    <p class="subtitle">Give a few tracks you like and a subagent picks similar tracks already in your library.</p>
+<!-- Build/Manage toggle - pure client-side, same .view-toggle pattern as Library's Table/Grid
+     toggle. Both views' data is already in the page (playlist_page() gathers both), so switching
+     never round-trips to the server. Initial visible tab comes from the server (?view=manage,
+     used by playlist_manage_page's redirect and the delete route) so a plain reload doesn't reset
+     the user back to Build. -->
+<div class="view-toggle" id="playlistViewToggle">
+  <button type="button" class="view-toggle-btn{{ ' active' if initial_view == 'build' }}" data-view="build">Build</button>
+  <button type="button" class="view-toggle-btn{{ ' active' if initial_view == 'manage' }}" data-view="manage">Manage</button>
+</div>
 
-    {% if not claude_available %}
-    <div class="card" style="border-color:var(--danger)">
-      <strong>The <code>claude</code> CLI isn't on PATH.</strong>
-      <p>Install it once in your own terminal, then reload this page:</p>
-      <pre>npm install -g @anthropic-ai/claude-code
+<div id="buildView" style="{{ 'display:none;' if initial_view == 'manage' }}">
+
+<!-- AI similarity / By options / Manual pick toggle - same .view-toggle pattern as the
+     Build/Manage toggle above (and as playlistViewToggle below it). All three mode panels are
+     already in the page, so switching between them never round-trips to the server. -->
+<div class="view-toggle" id="playlistModeToggle" style="margin:16px 0;">
+  <button type="button" class="view-toggle-btn active" data-mode="ai">AI similarity</button>
+  <button type="button" class="view-toggle-btn" data-mode="options">By options</button>
+  <button type="button" class="view-toggle-btn" data-mode="manual">Manual pick</button>
+</div>
+
+<div id="modeAi" class="card">
+  <p class="subtitle">Give a few tracks you like and a subagent picks similar tracks already in your library.</p>
+
+  {% if not claude_available %}
+  <div class="card" style="border-color:var(--danger)">
+    <strong>The <code>claude</code> CLI isn't on PATH.</strong>
+    <p>Install it once in your own terminal, then reload this page:</p>
+    <pre>npm install -g @anthropic-ai/claude-code
 claude --version</pre>
-    </div>
-    {% endif %}
-
-    <form method="post">
-      <label for="name">Playlist name</label>
-      <input type="text" id="name" name="name" placeholder="e.g. Rainy Day">
-
-      <label for="seed_tracks">Seed tracks (similar to these)</label>
-      <textarea id="seed_tracks" name="seed_tracks" placeholder="Arizona Zervas - Roxanne&#10;Drake - Hotline Bling" required></textarea>
-      <div class="hint">One "Artist - Title" per line - these don't have to be tracks you own, just what you want the playlist to feel like.</div>
-
-      <button type="submit" {% if not claude_available %}disabled{% endif %}>Propose a tracklist</button>
-    </form>
   </div>
-</details>
+  {% endif %}
 
-<details class="playlist-tab">
-  <summary>By options</summary>
-  <div class="card">
-    <p class="subtitle">Spotify-style generator - picks tracks mechanically by genre, year range, and count. No AI judgment involved.</p>
+  <form method="post">
+    <label for="name">Playlist name</label>
+    <input type="text" id="name" name="name" placeholder="e.g. Rainy Day">
 
-    {% if not navidrome_configured %}
-    <div class="card" style="border-color:var(--danger)">
-      <strong>Navidrome isn't configured.</strong>
-      <p>Run <code>set_navidrome_credentials.py</code> first, then reload this page.</p>
-    </div>
-    {% elif genre_error %}
-    <div class="card" style="border-color:var(--danger)">
-      <strong>Couldn't load genres from Navidrome.</strong>
-      <p>{{ genre_error }}</p>
-    </div>
-    {% endif %}
+    <label for="seed_tracks">Seed tracks (similar to these)</label>
+    <textarea id="seed_tracks" name="seed_tracks" placeholder="Arizona Zervas - Roxanne&#10;Drake - Hotline Bling" required></textarea>
+    <div class="hint">One "Artist - Title" per line - these don't have to be tracks you own, just what you want the playlist to feel like.</div>
 
-    <form method="post" action="{{ url_for('playlist_options_preview') }}">
-      <label for="opt-name">Playlist name</label>
-      <input type="text" id="opt-name" name="name" placeholder="e.g. Genre Mix">
+    <label for="ai-target-count">Target track count</label>
+    <input type="number" id="ai-target-count" name="target_count" value="20" min="1" max="200">
 
-      <label for="opt-genre">Genre</label>
-      <select id="opt-genre" name="genre">
-        <option value="">Any genre</option>
-        {% for g in genres %}
-        <option value="{{ g.name }}">{{ g.name }} ({{ g.song_count }})</option>
-        {% endfor %}
-      </select>
+    <label for="ai-genre-focus">Genre focus (optional)</label>
+    <input type="text" id="ai-genre-focus" name="genre_focus" placeholder="e.g. moody indie rock">
+    <div class="hint">Just a hint fed to the model - not matched against Navidrome's genre list.</div>
 
-      <label for="opt-from-year">From year</label>
-      <input type="number" id="opt-from-year" name="from_year" placeholder="e.g. 1990">
+    <label for="ai-from-year">From year (optional)</label>
+    <input type="number" id="ai-from-year" name="from_year" placeholder="e.g. 1990">
 
-      <label for="opt-to-year">To year</label>
-      <input type="number" id="opt-to-year" name="to_year" placeholder="e.g. 1999">
+    <label for="ai-to-year">To year (optional)</label>
+    <input type="number" id="ai-to-year" name="to_year" placeholder="e.g. 1999">
 
-      <label for="opt-count">Number of tracks</label>
-      <input type="number" id="opt-count" name="count" value="25" min="1" max="200">
+    <label for="ai-avoid">Avoid (optional)</label>
+    <input type="text" id="ai-avoid" name="avoid" placeholder="e.g. no holiday songs, no live versions">
 
-      <button type="submit" {% if not navidrome_configured %}disabled{% endif %}>Preview tracklist</button>
-    </form>
+    <label class="checkline" style="margin-top:16px;">
+      <input type="checkbox" name="allow_repeat_artists" value="1"> Allow repeat artists
+    </label>
+
+    <button type="submit" {% if not claude_available %}disabled{% endif %}>Propose a tracklist</button>
+  </form>
+</div>
+
+<div id="modeOptions" class="card" style="display:none;">
+  <p class="subtitle">Spotify-style generator - picks tracks mechanically by genre, year range, and count. No AI judgment involved.</p>
+
+  {% if not navidrome_configured %}
+  <div class="card" style="border-color:var(--danger)">
+    <strong>Navidrome isn't configured.</strong>
+    <p>Run <code>set_navidrome_credentials.py</code> first, then reload this page.</p>
   </div>
-</details>
-
-<details class="playlist-tab">
-  <summary>Create your own</summary>
-  <div class="card">
-    <p class="subtitle">Type an explicit tracklist yourself - resolved directly against your library, zero AI/proposal step.</p>
-
-    {% if not navidrome_configured %}
-    <div class="card" style="border-color:var(--danger)">
-      <strong>Navidrome isn't configured.</strong>
-      <p>Run <code>set_navidrome_credentials.py</code> first, then reload this page.</p>
-    </div>
-    {% endif %}
-
-    <form method="post" action="{{ url_for('playlist_manual_preview') }}">
-      <label for="man-name">Playlist name</label>
-      <input type="text" id="man-name" name="name" placeholder="e.g. Road Trip">
-
-      <label for="man-tracks">Tracks</label>
-      <textarea id="man-tracks" name="tracks" placeholder="Arizona Zervas - Roxanne&#10;Drake - Hotline Bling" required></textarea>
-      <div class="hint">One "Artist - Title" per line, exactly like the seed tracks above - matched directly against your library.</div>
-
-      <button type="submit" {% if not navidrome_configured %}disabled{% endif %}>Preview tracklist</button>
-    </form>
+  {% elif genre_error %}
+  <div class="card" style="border-color:var(--danger)">
+    <strong>Couldn't load genres from Navidrome.</strong>
+    <p>{{ genre_error }}</p>
   </div>
-</details>
+  {% endif %}
 
-<!-- keep only one tab open at a time - same bare-<details> exclusivity trick as base.html's nav dropdowns -->
+  <form method="post" action="{{ url_for('playlist_options_preview') }}">
+    <label for="opt-name">Playlist name</label>
+    <input type="text" id="opt-name" name="name" placeholder="e.g. Genre Mix">
+
+    <label>Genre (pick any number - none checked means any genre)</label>
+    {% for g in genres %}
+    <label class="checkline"><input type="checkbox" name="genre" value="{{ g.name }}"> {{ g.name }} ({{ g.song_count }})</label>
+    {% else %}
+    <p class="empty">No genres available.</p>
+    {% endfor %}
+
+    <label>Decade quick-pick</label>
+    <div id="decadePills">
+      {% for d in range(1960, 2030, 10) %}
+      <button type="button" class="btn secondary decade-pill" data-from="{{ d }}" data-to="{{ d + 9 }}" style="margin:0 6px 6px 0;">{{ d }}s</button>
+      {% endfor %}
+    </div>
+    <div class="hint">Fills in the year inputs below, which stay the actual source of truth - edit them directly if you want something more specific.</div>
+
+    <label for="opt-from-year">From year</label>
+    <input type="number" id="opt-from-year" name="from_year" placeholder="e.g. 1990">
+
+    <label for="opt-to-year">To year</label>
+    <input type="number" id="opt-to-year" name="to_year" placeholder="e.g. 1999">
+
+    <label for="opt-order">Order</label>
+    <select id="opt-order" name="order">
+      <option value="shuffled">Shuffled</option>
+      <option value="playcount">By play count</option>
+      <option value="rating">By rating</option>
+    </select>
+
+    <label for="opt-exclude">Exclude artists (optional)</label>
+    <textarea id="opt-exclude" name="exclude_artists" placeholder="One per line, or comma-separated" style="min-height:70px;"></textarea>
+
+    <label for="opt-count">Number of tracks</label>
+    <input type="number" id="opt-count" name="count" value="25" min="1" max="200">
+
+    <button type="submit" {% if not navidrome_configured %}disabled{% endif %}>Preview tracklist</button>
+  </form>
+</div>
+
+<div id="modeManual" class="card" style="display:none;">
+  <p class="subtitle">Search your library and pick tracks directly - no AI, no preview/confirm detour, ids come straight from Navidrome.</p>
+
+  {% if not navidrome_configured %}
+  <div class="card" style="border-color:var(--danger)">
+    <strong>Navidrome isn't configured.</strong>
+    <p>Run <code>set_navidrome_credentials.py</code> first, then reload this page.</p>
+  </div>
+  {% endif %}
+
+  <form method="post" action="{{ url_for('playlist_create') }}" id="manualForm">
+    <label for="man-name">Playlist name</label>
+    <input type="text" id="man-name" name="name" placeholder="e.g. Road Trip">
+
+    <label for="man-search">Search your library</label>
+    <input type="text" id="man-search" placeholder="Start typing an artist or title..." autocomplete="off" {% if not navidrome_configured %}disabled{% endif %}>
+    <div id="manSearchResults" style="margin-top:8px;"></div>
+
+    <label style="margin-top:24px;">Selected tracks</label>
+    <div class="hint" id="manSelectedCount">0 selected</div>
+    <div id="manChips" style="margin-top:8px;"></div>
+    <div id="manHiddenInputs"></div>
+
+    <button type="submit" {% if not navidrome_configured %}disabled{% endif %}>Create playlist</button>
+  </form>
+</div>
+
+<!-- Mode toggle - swaps which one of the three cards above is visible, purely client-side. -->
 <script>
   (function () {
-    var tabs = document.querySelectorAll('details.playlist-tab');
-    tabs.forEach(function (d) {
-      d.addEventListener('toggle', function () {
-        if (d.open) tabs.forEach(function (o) { if (o !== d) o.open = false; });
+    var toggle = document.getElementById('playlistModeToggle');
+    var panels = {
+      ai: document.getElementById('modeAi'),
+      options: document.getElementById('modeOptions'),
+      manual: document.getElementById('modeManual'),
+    };
+    toggle.addEventListener('click', function (e) {
+      var btn = e.target.closest('.view-toggle-btn');
+      if (!btn) return;
+      toggle.querySelectorAll('.view-toggle-btn').forEach(function (b) { b.classList.toggle('active', b === btn); });
+      var mode = btn.dataset.mode;
+      Object.keys(panels).forEach(function (k) { panels[k].style.display = (k === mode) ? '' : 'none'; });
+    });
+  })();
+</script>
+
+<!-- "By options" decade pills - fill in the from/to year inputs, which stay the source of truth
+     (a pill click never posts anything by itself, just edits the two number inputs). -->
+<script>
+  (function () {
+    document.querySelectorAll('#decadePills .decade-pill').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        document.getElementById('opt-from-year').value = btn.dataset.from;
+        document.getElementById('opt-to-year').value = btn.dataset.to;
       });
+    });
+  })();
+</script>
+
+<!-- Manual pick's live search-and-pick widget. Debounces ~250ms per keystroke, calls
+     /playlist/search-tracks, and lets the user build up a client-side "selected" array by
+     clicking "+ Add" on a result (which also removes that row so it can't be double-added).
+     Every selected track becomes both a removable chip and a hidden song_id input, so the form
+     posts straight to /playlist/create with zero server-side resolution needed. -->
+<script>
+  (function () {
+    var searchBox = document.getElementById('man-search');
+    if (!searchBox) return;  // Navidrome not configured - the input is disabled, nothing to wire up
+    var resultsBox = document.getElementById('manSearchResults');
+    var chipsBox = document.getElementById('manChips');
+    var hiddenBox = document.getElementById('manHiddenInputs');
+    var countEl = document.getElementById('manSelectedCount');
+    var selected = [];  // {id, artist, title} - client-side only until the form actually submits
+    var debounceTimer = null;
+
+    // Re-render the chip tray + hidden song_id inputs from the current `selected` array.
+    function renderChips() {
+      chipsBox.innerHTML = '';
+      hiddenBox.innerHTML = '';
+      selected.forEach(function (t) {
+        var chip = document.createElement('span');
+        chip.className = 'track-chip';
+        chip.appendChild(document.createTextNode(t.artist + ' - ' + t.title));
+        var x = document.createElement('button');
+        x.type = 'button';
+        x.textContent = '×';  // "x" - removes this track from the selection
+        x.addEventListener('click', function () {
+          selected = selected.filter(function (s) { return s.id !== t.id; });
+          renderChips();
+        });
+        chip.appendChild(x);
+        chipsBox.appendChild(chip);
+
+        var hidden = document.createElement('input');
+        hidden.type = 'hidden';
+        hidden.name = 'song_id';
+        hidden.value = t.id;
+        hiddenBox.appendChild(hidden);
+      });
+      countEl.textContent = selected.length + ' selected';
+    }
+
+    // Render one row per search result, minus anything already added to the selection.
+    function renderResults(tracks) {
+      resultsBox.innerHTML = '';
+      var selectedIds = selected.map(function (s) { return s.id; });
+      tracks.filter(function (t) { return selectedIds.indexOf(t.id) === -1; }).forEach(function (t) {
+        var row = document.createElement('div');
+        row.className = 'track-search-result';
+        var label = document.createElement('span');
+        label.textContent = t.artist + ' - ' + t.title + (t.album ? ' (' + t.album + ')' : '');
+        var addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'btn secondary';
+        addBtn.style.margin = '0';
+        addBtn.textContent = '+ Add';
+        addBtn.addEventListener('click', function () {
+          selected.push(t);
+          renderChips();
+          row.remove();  // can't double-add - it's gone from the visible results now
+        });
+        row.appendChild(label);
+        row.appendChild(addBtn);
+        resultsBox.appendChild(row);
+      });
+    }
+
+    // Swap resultsBox's content for a single plain-text status line - textContent only, since
+    // the error string can carry verbatim text from Navidrome's own JSON response (or a
+    // MITM'd one) and must never be parsed as HTML.
+    function showStatus(text) {
+      resultsBox.innerHTML = '';
+      var p = document.createElement('p');
+      p.className = 'empty';
+      p.textContent = text;
+      resultsBox.appendChild(p);
+    }
+
+    searchBox.addEventListener('input', function () {
+      clearTimeout(debounceTimer);
+      var q = searchBox.value.trim();
+      if (!q) { resultsBox.innerHTML = ''; return; }
+      debounceTimer = setTimeout(function () {
+        fetch('{{ url_for("playlist_search_tracks") }}?q=' + encodeURIComponent(q))
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            if (data.error) { showStatus(data.error); return; }
+            renderResults(data.tracks || []);
+          })
+          .catch(function () { showStatus('Search failed.'); });
+      }, 250);
+    });
+
+    document.getElementById('manualForm').addEventListener('submit', function (e) {
+      if (!selected.length) { e.preventDefault(); alert('Pick at least one track first.'); }
+    });
+  })();
+</script>
+
+</div>
+
+<!-- Manage view - was playlist_manage.html/playlist_manage_page(), unchanged content, now the
+     Manage tab of this same page. Lists every playlist currently on the Navidrome server, not
+     just ones this app created (Navidrome has no concept of that distinction). -->
+<div id="manageView" style="{{ 'display:none;' if initial_view == 'build' }}">
+<h2>Manage playlists</h2>
+<p class="subtitle">Every playlist currently on the Navidrome server - not just ones built here, Navidrome has no concept of that distinction.</p>
+
+{% if not navidrome_configured %}
+<div class="card" style="border-color:var(--danger)">
+  <strong>Navidrome isn't configured.</strong>
+  <p>Run <code>set_navidrome_credentials.py</code> first, then reload this page.</p>
+</div>
+{% elif manage_error %}
+<div class="card" style="border-color:var(--danger)">
+  <strong>Couldn't reach Navidrome.</strong>
+  <p>{{ manage_error }}</p>
+</div>
+{% else %}
+<div class="table-scroll">
+<table>
+  <thead><tr><th>Name</th><th>Tracks</th><th></th></tr></thead>
+  <tbody>
+    {% for p in playlists %}
+    <tr>
+      <td>{{ p.name }}</td>
+      <td>{{ p.song_count }}</td>
+      <td>
+        <a class="btn secondary" style="margin:0 6px 0 0" href="{{ url_for('playlist_manage_edit', playlist_id=p.id) }}">Edit</a>
+        <form class="inline" method="post" action="{{ url_for('playlist_delete', playlist_id=p.id) }}" onsubmit="return confirm('Delete playlist ' + {{ p.name|tojson }} + ' from Navidrome? This cannot be undone.');">
+          <button type="submit" class="danger" style="margin-top:0">Delete</button>
+        </form>
+      </td>
+    </tr>
+    {% else %}
+    <tr><td colspan="3" class="empty">No playlists on the server yet.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+</div>
+
+<!-- Build/Manage toggle - see the .view-toggle div near the top for how it's rendered. -->
+<script>
+  (function () {
+    var toggle = document.getElementById('playlistViewToggle');
+    var buildView = document.getElementById('buildView');
+    var manageView = document.getElementById('manageView');
+    toggle.addEventListener('click', function (e) {
+      var btn = e.target.closest('.view-toggle-btn');
+      if (!btn) return;
+      toggle.querySelectorAll('.view-toggle-btn').forEach(function (b) { b.classList.toggle('active', b === btn); });
+      var isManage = btn.dataset.view === 'manage';
+      buildView.style.display = isManage ? 'none' : '';
+      manageView.style.display = isManage ? '' : 'none';
     });
   })();
 </script>

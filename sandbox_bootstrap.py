@@ -48,7 +48,9 @@ for _name, _rel in (
     ("MUSIC_LOG_PATH", "discovery_log.csv"), ("MUSIC_AGENT_LOG_PATH", "agent_usage.csv"),
     ("MUSIC_AGENT_DB_PATH", "agent_usage.db"), ("MUSIC_DASHBOARD_PATH", "dashboard.html"),
     ("MUSIC_BLACKLIST_PATH", "blacklist.csv"), ("MUSIC_AGE_CACHE_PATH", "age_cache.json"),
-    ("MUSIC_SIZE_LOG_PATH", "size_history.csv"),
+    ("MUSIC_SIZE_LOG_PATH", "size_history.csv"), ("MUSIC_QUALITY_CACHE_PATH", "quality_cache.json"),
+    ("MUSIC_TOP_SONGS_CACHE_PATH", "top_songs_cache.json"),
+    ("MUSIC_INTEGRITY_CACHE_PATH", "integrity_cache.json"), ("MUSIC_DUPLICATE_CACHE_PATH", "duplicate_cache.json"),
 ):
     os.environ[_name] = os.path.join(_SANDBOX_ROOT, _rel)
 
@@ -153,11 +155,13 @@ def _stub_urlopen(url_or_request, *args, **kwargs):
         genre = (params.get("genre", [None])[0])
         with _STATE_LOCK:
             songs = _load_state()["songs"]
+        # Narrow to the requested genre if one was given, then draw a random sample capped at the pool size.
         pool = [s for s in songs if not genre or s.get("genre") == genre]
         payload = {"subsonic-response": {"status": "ok", "randomSongs": {"song": random.sample(pool, min(size, len(pool)))}}}
     elif "/rest/getGenres" in url:
         with _STATE_LOCK:
             songs = _load_state()["songs"]
+        # Tally how many songs fall under each genre.
         counts = {}
         for s in songs:
             g = s.get("genre")
@@ -169,6 +173,7 @@ def _stub_urlopen(url_or_request, *args, **kwargs):
     elif "/rest/getPlaylists" in url:
         with _STATE_LOCK:
             playlists = _load_state()["playlists"]
+        # Summarize each playlist down to id/name/song count only.
         payload = {"subsonic-response": {"status": "ok", "playlists": {"playlist": [
             {"id": p["id"], "name": p["name"], "songCount": len(p["songIds"])} for p in playlists
         ]}}}
@@ -186,6 +191,7 @@ def _stub_urlopen(url_or_request, *args, **kwargs):
         payload = {"subsonic-response": {"status": "ok"}}
     elif "/rest/deletePlaylist" in url:
         playlist_id = (params.get("id", [""])[0])
+        # No-op if no id was given - same missing-param guard style as createPlaylist above.
         if playlist_id:
             with _STATE_LOCK:
                 state = _load_state()
@@ -215,8 +221,10 @@ _RealMove = shutil.move
 
 
 def _stub_move(src, dest, *args, **kwargs):
+    # Resolve both paths to their real, symlink-free form before comparing.
     real_dest = os.path.realpath(dest)
     real_root = os.path.realpath(_SANDBOX_ROOT)
+    # Check whether the resolved destination actually falls inside the sandbox root.
     try:
         inside = os.path.commonpath([real_dest, real_root]) == real_root
     except ValueError:
@@ -253,6 +261,7 @@ _BLOCKED_COMMANDS = {"setx", "claude", "claude.cmd", "claude.exe", "yt-dlp", "yt
 
 
 def _guarded_popen(args, *popen_args, **kwargs):
+    # Pull the actual command name (basename, lowercased) out of argv[0] to check against the blocklist.
     cmd = args[0] if isinstance(args, (list, tuple)) else args
     cmd_name = os.path.basename(str(cmd)).lower()
     if cmd_name in _BLOCKED_COMMANDS:

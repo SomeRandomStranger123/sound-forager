@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Listening Stats{% endblock %}
+{% block content %}
+<h1>Listening stats</h1>
+<p class="subtitle">
+  {% if fetched_at %}
+    Last refreshed from Navidrome {{ fetched_at }}.
+  {% else %}
+    Never refreshed yet - click Refresh below to pull your real Navidrome play history.
+  {% endif %}
+</p>
+
+{% if not navidrome_configured %}
+<div class="card" style="border-color:var(--danger)">
+  <strong>Navidrome isn't configured.</strong>
+  <p>Run <code>set_navidrome_credentials.py</code> first, then reload this page.</p>
+</div>
+{% endif %}
+
+<form method="post" action="{{ url_for('stats_refresh') }}">
+  <button type="submit" {% if not navidrome_configured %}disabled{% endif %}>Refresh from Navidrome</button>
+</form>
+<p class="hint">This makes one real, ~10 second call to your Navidrome server - it's never called automatically on page load.</p>
+
+<h2>Most played</h2>
+{% if top_tracks %}
+<table>
+  <thead><tr><th>Artist</th><th>Title</th><th class="num">Plays</th></tr></thead>
+  <tbody>
+    {% for t in top_tracks %}
+    <tr><td>{{ t.artist }}</td><td>{{ t.title }}</td><td class="num">{{ t.playCount }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">No cached play data yet.</p>
+{% endif %}
+
+<h2>Top genres</h2>
+{% if top_genres %}
+<table>
+  <thead><tr><th>Genre</th><th class="num">Total plays</th></tr></thead>
+  <tbody>
+    {% for genre, plays in top_genres %}
+    <tr><td>{{ genre }}</td><td class="num">{{ plays }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">No cached play data yet.</p>
+{% endif %}
+{% endblock %}

@@ -1,27 +1,34 @@
 {% extends "base.html" %}
 {% block title %}Undo{% endblock %}
 {% block content %}
-<h1>Undo a batch</h1>
-<p class="subtitle">Reverts everything a batch added back to Trash - nothing is ever deleted outright.</p>
+<h1>Revert changes</h1>
+<p class="subtitle">Reverts an "added" batch back to Trash, or restores a "removed" batch back out of Trash - nothing is ever deleted outright.</p>
 
 <div class="table-scroll">
 <table>
-  <thead><tr><th>Batch</th><th>Started</th><th>Tracks</th><th>Sample</th><th></th></tr></thead>
+  <thead><tr><th>Batch</th><th>Type</th><th>Started</th><th>Tracks</th><th>Sample</th><th></th></tr></thead>
   <tbody>
     {% for b in batches %}
     <tr>
       <td>{{ b.batch_id }}</td>
+      <td>{{ "Removed" if b.kind == "remove" else "Organized" }}</td>
       <td>{{ b.entries[0].timestamp }}</td>
       <td>{{ b.entries|length }}</td>
       <td>{{ b.sample }}</td>
       <td>
+        {% if b.kind == "remove" %}
+        <form class="inline" method="post" action="{{ url_for('undo_revert', batch_id=b.batch_id) }}" onsubmit="return confirm('Restore batch ' + {{ b.batch_id|tojson }} + ' out of Trash?');">
+          <button type="submit" class="danger" style="margin-top:0">Restore</button>
+        </form>
+        {% else %}
         <form class="inline" method="post" action="{{ url_for('undo_revert', batch_id=b.batch_id) }}" onsubmit="return confirm('Revert batch ' + {{ b.batch_id|tojson }} + ' to Trash?');">
           <button type="submit" class="danger" style="margin-top:0">Revert</button>
         </form>
+        {% endif %}
       </td>
     </tr>
     {% else %}
-    <tr><td colspan="5" class="empty">No batches logged yet.</td></tr>
+    <tr><td colspan="6" class="empty">No batches logged yet.</td></tr>
     {% endfor %}
   </tbody>
 </table>

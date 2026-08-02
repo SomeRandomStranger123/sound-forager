@@ -37,6 +37,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from mutagen.easyid3 import EasyID3
 from mutagen.id3 import ID3, ID3NoHeaderError
 
+import config
 import music_log
 import organize_new_music as organizer
 
@@ -47,6 +48,20 @@ MAX_DURATION_SECONDS = 15 * 60         # A "song" this long is almost always a f
 MAX_WORKERS = 4                        # Concurrent yt-dlp downloads - network-bound, not CPU-bound.
 
 _QUOTE_CHARS = str.maketrans("", "", "'’‘\"“”�")  # straight/curly quotes, mojibake marker - dropped entirely
+
+
+# yt-dlp cookie flags shared by both the search and download calls, so the
+# two use the same browser session/identity. Empty list if no cookies are
+# configured (config.py's YTDLP_COOKIES_FROM_BROWSER/YTDLP_COOKIES_FILE both None).
+# `cookies_file`, if given, is used in place of config.YTDLP_COOKIES_FILE - see
+# fetch_one, which passes a per-track temp copy so concurrent yt-dlp workers
+# don't all rewrite the same real cookies.txt at once.
+def _cookie_args(cookies_file=None):
+    if config.YTDLP_COOKIES_FROM_BROWSER:
+        return ["--cookies-from-browser", config.YTDLP_COOKIES_FROM_BROWSER]
+    if config.YTDLP_COOKIES_FILE:
+        return ["--cookies", cookies_file or config.YTDLP_COOKIES_FILE]
+    return []
 
 
 # Lowercase, strip, and drop quote characters for fuzzy comparison - stylistic
@@ -153,12 +168,13 @@ def _duration_ok(duration_str):
 # track's name, since nothing about the title/artist match would ever have caught
 # that. Returns a video id, or None if nothing looks like a real match on both
 # counts within the length cap.
-def find_best_video(query, artist, title):
+def find_best_video(query, artist, title, cookies_file=None):
     # Search YouTube for candidates, metadata only - id/title/uploader/duration, no download yet.
     cmd = [
         "yt-dlp", f"ytsearch5:{query} audio",
         "--flat-playlist", "--print", "%(id)s\t%(title)s\t%(uploader)s\t%(duration)s",
         "--no-warnings", "--quiet",
+        *_cookie_args(cookies_file),  # same browser session as the download call, if configured - doesn't affect quality here, just identity consistency
     ]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=YTDLP_TIMEOUT)
@@ -195,9 +211,9 @@ def find_best_video(query, artist, title):
 
 # Finds the best-matching video for `query` and extracts its audio as mp3
 # into dest_dir. Returns the resulting file path, or None on any failure.
-def download_audio(query, artist, title, dest_dir):
+def download_audio(query, artist, title, dest_dir, cookies_file=None):
     # Find the best-matching video id first, without downloading anything yet.
-    video_id, err = find_best_video(query, artist, title)
+    video_id, err = find_best_video(query, artist, title, cookies_file)
     if not video_id:
         return None, err
 
@@ -208,12 +224,20 @@ def download_audio(query, artist, title, dest_dir):
         f"https://www.youtube.com/watch?v={video_id}",
         "-x", "--audio-format", "mp3", "--audio-quality", "0",
         "--no-playlist", "--quiet", "--no-warnings",
-        # YouTube's default web client now needs a PO token for its best formats
-        # (see yt-dlp#12482); the android client still works without one, at the
-        # cost of a lower-bitrate fallback format.
-        "--extractor-args", "youtube:player_client=android",
         "-o", out_template,
     ]
+    # YouTube's default web client now needs a PO token for its best formats
+    # (see yt-dlp#12482). If the user's configured a browser session or a
+    # static cookies.txt (config.py's YTDLP_COOKIES_FROM_BROWSER/_FILE), pass
+    # it through and let yt-dlp use the web client - a real cookie stands in
+    # for the PO token and unlocks the higher-bitrate formats. Otherwise fall
+    # back to the android client, which works without one at the cost of a
+    # lower-bitrate fallback format.
+    cookie_args = _cookie_args(cookies_file)
+    if cookie_args:
+        cmd += cookie_args + ["--extractor-args", "youtube:player_client=web"]
+    else:
+        cmd += ["--extractor-args", "youtube:player_client=android"]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=YTDLP_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -224,7 +248,19 @@ def download_audio(query, artist, title, dest_dir):
     # Check the download actually produced an mp3 file.
     mp3s = [f for f in os.listdir(dest_dir) if f.lower().endswith(".mp3")]
     if not mp3s:
-        return None, (result.stderr or "no audio found").strip()[:300]
+        err = (result.stderr or "no audio found").strip()[:300]
+        # A malformed/partial cookies file makes yt-dlp's stderr echo the full
+        # cookies path, or - worse - a raw cookie name/value line verbatim.
+        # That string flows straight into music_log.log_event and gets
+        # persisted forever in discovery_log.csv, which the user might
+        # paste/share when debugging. Cookie jar line formats vary too much to
+        # safely redact piecemeal, so if cookies were in play for this call at
+        # all and stderr mentions "cookie" anywhere, swap in a fixed generic
+        # message instead of risking a leaked session value.
+        cookies_in_play = cookies_file or config.YTDLP_COOKIES_FILE or config.YTDLP_COOKIES_FROM_BROWSER
+        if cookies_in_play and "cookie" in (result.stderr or "").lower():
+            err = "yt-dlp cookie/auth error (see console output for details)"
+        return None, err
     return os.path.join(dest_dir, mp3s[0]), None
 
 
@@ -315,7 +351,20 @@ def fetch_one(query, batch_id, forced_album=None):
 
     # Download the audio into a scratch temp directory.
     with tempfile.TemporaryDirectory(prefix="fetch_") as tmp:
-        mp3_path, err = download_audio(query, query_artist, query_title, tmp)
+        # yt-dlp rewrites (truncates + overwrites) whatever file it's given via
+        # --cookies, in place, on every exit. Up to MAX_WORKERS of these run
+        # concurrently, and every one of them would otherwise point at the
+        # SAME real config.YTDLP_COOKIES_FILE - so one track's yt-dlp process
+        # can truncate the file while another is mid-read/write, corrupting
+        # the user's actual cookies.txt and losing their session. Give this
+        # track its own throwaway copy in its own temp dir instead; only that
+        # copy ever gets clobbered. (--cookies-from-browser needs none of
+        # this - it doesn't rewrite anything.)
+        cookies_file = None
+        if config.YTDLP_COOKIES_FILE:
+            cookies_file = os.path.join(tmp, "cookies.txt")
+            shutil.copyfile(config.YTDLP_COOKIES_FILE, cookies_file)
+        mp3_path, err = download_audio(query, query_artist, query_title, tmp, cookies_file)
         if not mp3_path:
             print(f"FAILED (download): {query} -> {err}")
             music_log.log_event(batch_id, "fetch", "failed", query=query, note=err)
