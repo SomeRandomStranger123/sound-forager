@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Upgrade Low Quality{% endblock %}
+{% block content %}
+<h1>Upgrade Low Quality</h1>
+<p class="subtitle">Re-fetches flagged low-quality tracks via yt-dlp and keeps the new copy only if it's genuinely
+  higher bitrate than what's already owned - the old file is moved to Trash, never deleted.</p>
+
+{% if not tracks %}
+<p class="empty">No low-quality tracks flagged right now. Run "Check Bitrates" from the Library page first.</p>
+<a class="btn secondary" href="{{ url_for('library_page') }}">Back</a>
+{% else %}
+<form method="post" action="{{ url_for('upgrade_quality_run') }}">
+  <div class="checkline">
+    <input type="checkbox" id="all-tracks" checked>
+    <label for="all-tracks" style="margin:0"><strong>Select/unmark all ({{ tracks|length }} track(s) across {{ albums|length }} album(s))</strong></label>
+  </div>
+  {# One block per album, each with its own select/unmark covering just that album's tracks -
+     ticking dozens of individual tracks to cover one album was the whole problem. Track
+     checkboxes still post plain "path" values, exactly as before. #}
+  {% for grp in albums %}
+  {% set gi = loop.index0 %}{# outer index, captured before the inner loop shadows `loop` #}
+  <div style="margin-top:14px">
+    <div class="checkline">
+      <input type="checkbox" id="alb{{ gi }}" class="alb-toggle" data-group="g{{ gi }}" checked>
+      <label for="alb{{ gi }}" style="margin:0"><strong>{{ grp.artist }} / {{ grp.album }}</strong> <span class="hint">({{ grp.tracks|length }} track(s))</span></label>
+    </div>
+    {% for t in grp.tracks %}
+    <div class="checkline" style="margin-left:22px">
+      <input type="checkbox" name="path" value="{{ t.path }}" id="trk{{ gi }}-{{ loop.index0 }}" class="idx-tracks g{{ gi }}" checked>
+      <label for="trk{{ gi }}-{{ loop.index0 }}" style="margin:0">{{ t.title }} <span class="hint">({{ t.bitrate }}kbps)</span></label>
+    </div>
+    {% endfor %}
+  </div>
+  {% endfor %}
+  <button type="submit" style="margin-top:16px">Attempt to upgrade selected</button>
+</form>
+<script>
+  // Global select-all - also syncs every album-level box so the three levels never disagree.
+  const allTracks = document.getElementById('all-tracks');
+  if (allTracks) {
+    allTracks.addEventListener('change', () => {
+      document.querySelectorAll('.idx-tracks').forEach(cb => cb.checked = allTracks.checked);
+      document.querySelectorAll('.alb-toggle').forEach(cb => cb.checked = allTracks.checked);
+    });
+  }
+  // Album-level select-all - each toggle only touches its own album's tracks, via the shared
+  // group class stamped on both.
+  document.querySelectorAll('.alb-toggle').forEach(alb => {
+    alb.addEventListener('change', () => {
+      document.querySelectorAll('.' + alb.dataset.group).forEach(cb => cb.checked = alb.checked);
+    });
+  });
+</script>
+{% endif %}
+{% endblock %}

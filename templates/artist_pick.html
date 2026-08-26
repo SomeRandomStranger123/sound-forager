@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Pick an artist{% endblock %}
+{% block content %}
+<h1>Multiple artists named "{{ artist }}"</h1>
+<p class="subtitle">iTunes has more than one artist with this exact name - pick the one you meant before the discography gets fetched.</p>
+
+{% for c in candidates %}
+<form method="post" action="{{ url_for('artist_scan') }}" class="checkline">
+  <input type="hidden" name="artist" value="{{ artist }}">
+  <input type="hidden" name="artist_id" value="{{ c.artist_id }}">
+  <button type="submit">{{ c.artist_name }}{% if c.genre %} - {{ c.genre }}{% endif %}</button>
+</form>
+{% endfor %}
+
+<a class="btn secondary" href="{{ url_for('artist_page') }}">Back</a>
+{% endblock %}

@@ -18,7 +18,8 @@ import urllib.parse
 from find_incomplete_albums import get_json, similarity
 
 # Set global variables
-SEARCH_URL = "https://itunes.apple.com/search"  # iTunes Search API endpoint, for finding albums.
+SEARCH_URL = "https://itunes.apple.com/search"  # iTunes Search API endpoint, for finding albums/artists.
+LOOKUP_URL = "https://itunes.apple.com/lookup"  # iTunes Lookup API endpoint - ID-scoped, for one artist's albums.
 ARTIST_MATCH_THRESHOLD = 0.5  # Same confidence floor find_album_match() uses for an artist-name match.
 RESULT_LIMIT = 200  # iTunes's max page size - plenty for even a prolific artist's studio+deluxe catalog.
 
@@ -75,14 +76,17 @@ def _classify(collection_name):
 # Filter, dedupe, and sort a raw iTunes album-search response into a clean
 # discography list. Split out from get_discography() so the pure logic can be
 # unit-tested against fake API response dicts, with no live network call.
-def _filter_albums(artist_name, results):
+# `check_similarity=False` skips the artist-name similarity floor entirely - for an ID-scoped
+# /lookup response (get_discography_by_id), which structurally cannot contain another artist's
+# albums, so the name check would be redundant (and `artist_name` is unused in that case).
+def _filter_albums(artist_name, results, check_similarity=True):
     seen_ids = set()  # collectionIds already kept, so a re-release/reissue sharing the same
                        # catalog id as an earlier result doesn't show up twice.
     albums = []
     for r in results:
         # Reject anything whose artist name isn't a confident match - iTunes's own
         # artistTerm search still lets loosely-related results (features, tributes) through.
-        if similarity(r.get("artistName"), artist_name) < ARTIST_MATCH_THRESHOLD:
+        if check_similarity and similarity(r.get("artistName"), artist_name) < ARTIST_MATCH_THRESHOLD:
             continue
         collection_id = r.get("collectionId")
         if not collection_id or collection_id in seen_ids:
@@ -115,6 +119,46 @@ def get_discography(artist_name):
     data = get_json(f"{SEARCH_URL}?{query}")
     results = (data or {}).get("results") or []
     return _filter_albums(artist_name, results)
+
+
+# Search iTunes for artists (not albums) matching `name` - returns candidate
+# {artist_id, artist_name, genre} dicts, for disambiguating same-named artists BEFORE fetching
+# a discography. Never raises - an empty list means no matches.
+def search_artists(name):
+    query = urllib.parse.urlencode({"term": name, "entity": "musicArtist", "limit": RESULT_LIMIT})
+    data = get_json(f"{SEARCH_URL}?{query}")
+    results = (data or {}).get("results") or []
+    return [
+        {"artist_id": r["artistId"], "artist_name": r.get("artistName") or "", "genre": r.get("primaryGenreName") or ""}
+        for r in results if r.get("artistId")
+    ]
+
+
+# Fetch a single artist's full album discography by their iTunes artist id via the ID-scoped
+# /lookup endpoint - unlike get_discography()'s name search, this structurally cannot return a
+# different, same-named artist's albums, so no similarity/exact-credit check is needed.
+def get_discography_by_id(artist_id):
+    query = urllib.parse.urlencode({"id": artist_id, "entity": "album"})
+    data = get_json(f"{LOOKUP_URL}?{query}")
+    results = (data or {}).get("results") or []
+    return _filter_albums(None, results, check_similarity=False)
+
+
+# Resolve an artist name to an iTunes artist id before any discography is fetched, so a name
+# shared by multiple real artists (e.g. "Kevin George") gets disambiguated by the user up front
+# instead of silently post-hoc filtering album credits after the fact. Only case-insensitive
+# EXACT name matches count as candidates - search_artists() can also return loosely-similar
+# noise (tributes, covers acts) that shouldn't be offered as a real pick.
+# Returns ("auto", artist_id) for exactly one exact match, ("pick", candidates) for 2+, or
+# ("fallback", None) for zero - callers should use the legacy get_discography(name) in that case.
+def resolve_artist(name):
+    name_norm = (name or "").strip().lower()
+    candidates = [c for c in search_artists(name) if c["artist_name"].strip().lower() == name_norm]
+    if len(candidates) == 1:
+        return ("auto", candidates[0]["artist_id"])
+    if len(candidates) >= 2:
+        return ("pick", candidates)
+    return ("fallback", None)
 
 
 # Run a batch of quick checks on the pure filter/dedupe/sort logic, using fake API
@@ -182,5 +226,19 @@ if __name__ == "__main__":
         _selftest()
     else:
         artist = sys.argv[1]
-        for album in get_discography(artist):
+        mode, data = resolve_artist(artist)
+        if mode == "auto":
+            albums = get_discography_by_id(data)
+        elif mode == "pick":
+            print(f"Multiple artists named {artist!r} found:")
+            for i, c in enumerate(data, 1):
+                print(f"  {i}. {c['artist_name']} ({c['genre']})")
+            raw_choice = input("Pick a number: ").strip()
+            if not raw_choice.isdigit() or not (1 <= int(raw_choice) <= len(data)):
+                print(f"Invalid choice, pick a number from 1 to {len(data)}.")
+                sys.exit(1)
+            albums = get_discography_by_id(data[int(raw_choice) - 1]["artist_id"])
+        else:  # "fallback" - no exact iTunes artist match, fall back to the legacy name search.
+            albums = get_discography(artist)
+        for album in albums:
             print(f"{album['year'] or '????'}  {album['album']}  [id: {album['collection_id']}]")

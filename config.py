@@ -37,12 +37,21 @@
 
 # Import necessary modules
 import os
+import shutil
 import subprocess
 import sys
 
 # Only import winreg on Windows - it doesn't exist anywhere else.
 if sys.platform == "win32":
     import winreg
+
+# Force keyring's Windows Credential Manager backend when frozen into a PyInstaller exe - keyring's
+# normal auto-detection (scanning installed backends by priority) doesn't reliably find it once
+# bundled, which would otherwise break Navidrome password lookups only in the packaged exe.
+if getattr(sys, "frozen", False):
+    import keyring
+    import keyring.backends.Windows
+    keyring.set_keyring(keyring.backends.Windows.WinVaultKeyring())
 
 
 # Reads a user environment variable straight from the registry, bypassing
@@ -60,16 +69,53 @@ def _registry_env(name):
         return None
 
 
-# Get an optional env var, falling back to the registry, then to `default`.
+# Get an optional env var, falling back to `default`.
+#
+# The REGISTRY is checked first, not os.environ - the registry is what this app's own Settings
+# page writes (via _setx), so it's the authoritative "what did the user configure" source, while
+# os.environ is just whatever snapshot this process happened to inherit at launch. Checking
+# os.environ first meant a stale inherited value silently beat a freshly-saved setting forever:
+# every terminal open at save time keeps the old copy and passes it to anything launched from it,
+# so even "restart the app" didn't help unless the user also closed that terminal. os.environ is
+# still honored as an override when the registry has nothing, which keeps a deliberate
+# `set VAR=... && python webapp.py` (and non-Windows, where _registry_env always returns None)
+# working exactly as before.
 def _env(name, default):
-    return os.environ.get(name) or _registry_env(name) or default
+    return _registry_env(name) or os.environ.get(name) or default
+
+
+# Look up an executable on PATH only - deliberately not shutil.which(), which always implicitly
+# prepends the current directory to the search on Windows even when you pass an explicit `path`.
+# That's fine for a normal `python webapp.py` run (cwd is wherever a dev's terminal happens to be),
+# but this app is also shipped as a shared, unzip-anywhere `dist\MusicRedesign\` folder - so cwd (or
+# this folder itself) becomes a plantable spot for a same-named yt-dlp/claude/setx to get silently
+# run instead of the real one. Manual PATH-dir scan with PATHEXT support sidesteps that entirely.
+def _safe_which(name):
+    if sys.platform == "win32":
+        exts = os.environ.get("PATHEXT", ".EXE;.COM;.BAT;.CMD").split(os.pathsep)
+        has_ext = any(name.lower().endswith(e.lower()) for e in exts)
+        names = [name] if has_ext else [name + ext for ext in exts]
+    else:
+        names = [name]
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not d:
+            continue
+        for n in names:
+            candidate = os.path.join(d, n)
+            if os.path.isfile(candidate):
+                return candidate
+    return None
 
 
 # Set a persistent Windows user environment variable via setx. Shared by the
 # one-time setup scripts (set_music_root.py, set_navidrome_credentials.py) so
-# neither has to shell out to setx on its own.
+# neither has to shell out to setx on its own. Resolved via _safe_which, not a
+# bare "setx", for the same binary-planting reason - falls back to the bare
+# name only if PATH-scan genuinely finds nothing (setx.exe lives in System32,
+# normally on PATH, so that fallback should be rare).
 def _setx(name, value):
-    subprocess.run(["setx", name, value], check=True, capture_output=True)
+    exe = _safe_which("setx") or "setx"
+    subprocess.run([exe, name, value], check=True, capture_output=True)
 
 
 # Set global variables - root directory every other path defaults under
@@ -94,3 +140,29 @@ MIN_ARTIST_YEAR = _env("MUSIC_MIN_ARTIST_YEAR", None)  # Optional "don't recomme
 MUSIC_COST_BUDGET = _env("MUSIC_COST_BUDGET", None)  # Optional soft daily dollar budget for music-pipeline's subagents (exact cost, not tokens), as a string dollar amount or None if unset (feature off, same as today).
 YTDLP_COOKIES_FROM_BROWSER = _env("YTDLP_COOKIES_FROM_BROWSER", None)  # Browser to pull yt-dlp cookies from (e.g. "chrome", "firefox", "chrome:Default"), or None if unset (feature off, same as today).
 YTDLP_COOKIES_FILE = _env("YTDLP_COOKIES_FILE", None)  # Path to a static exported cookies.txt (Netscape format), for when a live browser session isn't wanted.
+YTDLP_PATH = _env("YTDLP_PATH", None)  # Explicit yt-dlp executable to use, overriding the PATH scan - see resolve_ytdlp() below.
+
+
+# The yt-dlp executable to actually run. An explicit YTDLP_PATH wins, so the app can be pointed at
+# a yt-dlp installed under a DIFFERENT Python than the one running this app - which matters a lot:
+# yt-dlp drops old Python versions quickly, so whichever copy sits on PATH can be pinned months
+# behind by an old interpreter, and a stale yt-dlp silently loses access to YouTube's real
+# audio-only formats (falling back to the ~96kbps audio inside a 360p video stream) long before it
+# fails outright. Falls back to the PATH scan, then the bare name, exactly as before.
+def resolve_ytdlp():
+    if YTDLP_PATH and os.path.isfile(YTDLP_PATH):
+        return YTDLP_PATH
+    return _safe_which("yt-dlp") or "yt-dlp"
+
+
+# True if yt-dlp cookies are usable right now - a live browser session is trusted as-is (nothing
+# cheap to check ahead of time), but a static file path is actually verified to exist. Without
+# this, a stale/typo'd YTDLP_COOKIES_FILE (e.g. a moved drive, a bad path saved via Settings)
+# reads as "configured" everywhere that just checks truthiness, and every track in a fetch batch
+# fails identically at shutil.copyfile() with no indication the cookies file itself is the problem.
+def ytdlp_cookies_ok():
+    if YTDLP_COOKIES_FROM_BROWSER:
+        return True
+    if YTDLP_COOKIES_FILE:
+        return os.path.isfile(YTDLP_COOKIES_FILE)
+    return False
