@@ -29,13 +29,13 @@ import json
 import os
 import queue
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import uuid
+import webbrowser
 from collections import defaultdict
 from urllib.parse import urlsplit
 
@@ -59,12 +59,18 @@ import navidrome_top
 import organize_new_music
 import remove_music
 import set_music_root
+import set_navidrome_credentials
 import undo_batch
+import upgrade_quality
 
 # Set global variables - app setup
-MUSIC_DIR = os.path.dirname(os.path.abspath(__file__))  # cwd every headless `claude` call runs from.
+# Resolved either way this runs: straight off disk under `python webapp.py`, or unpacked into
+# sys._MEIPASS when frozen into a onedir PyInstaller exe (see build_exe.py) - __file__'s own
+# folder isn't reliable once frozen. Used for both MUSIC_DIR and the Flask template_folder below.
+base_dir = sys._MEIPASS if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+MUSIC_DIR = base_dir  # cwd every headless `claude` call (and the Navidrome dialog re-invoke) runs from.
 
-app = Flask(__name__)
+app = Flask(__name__, template_folder=os.path.join(base_dir, "templates"))
 app.secret_key = os.urandom(24)  # Only used for one-request flash messages - fine to regenerate every start.
 
 # Template filter: show a library file's path as "Artist / Album / file.mp3" instead of the raw
@@ -189,6 +195,10 @@ def start_job(kind, title, fn, return_url=None):
         try:
             job["result"] = fn()
             job["status"] = "done"
+        except ClaudeUsageLimitError as e:
+            job["log"].append(f"ERROR: Claude usage limit reached - try again after {e.reset_at or 'later'}")
+            job["status"] = "error"
+            job["error_kind"] = "usage_limit"
         except Exception as e:
             job["log"].append(f"ERROR: {e}")
             job["status"] = "error"
@@ -222,7 +232,9 @@ def _run_locked(fn):
 # Returns None if nothing usable was found.
 def _resolve_claude_exe():
     # Find whatever's on PATH first - on Windows this resolves the .cmd shim, not the real .exe.
-    shim_path = shutil.which("claude")
+    # config._safe_which, not shutil.which(), so a same-named claude.exe/.cmd planted in this
+    # app's own folder (or the launch cwd) can't get run instead of the real one - see config.py.
+    shim_path = config._safe_which("claude")
     if not shim_path:
         return None
     # On Windows, swap the shim path for the real .exe it wraps, if it's actually there.
@@ -241,9 +253,12 @@ def _claude_available():
     return _resolve_claude_exe() is not None
 
 
-# Check whether a `yt-dlp` binary is reachable on PATH.
+# Check whether a `yt-dlp` binary is reachable on PATH. config._safe_which, not shutil.which() -
+# same binary-planting reason as _resolve_claude_exe above.
 def _ytdlp_available():
-    return shutil.which("yt-dlp") is not None
+    # resolve_ytdlp() honors an explicit YTDLP_PATH override before falling back to the PATH scan,
+    # so this agrees with whatever fetch_recommendations will actually run.
+    return config.resolve_ytdlp() != "yt-dlp"
 
 
 # Check whether Navidrome is fully set up (URL, user, and a stored password) without ever reading
@@ -302,9 +317,46 @@ def _build_stage_b_prompt(batch_id, tracks):
         f'to 5 under this batch id, then run organize_new_music.py --batch {batch_id} once at the end):',
         '',
     ]
-    lines += [f"- {t['query']}" for t in tracks]  # One line per approved track.
-    lines += ['', 'Report a short summary (under 150 words) of what was added and what failed.']
+    # _single_line, not the raw query - a query containing a newline could otherwise forge a
+    # counterfeit "===STAGE_B_RESULT_JSON===" block ahead of the real one, which now matters
+    # since this block is actually parsed (_parse_stage_b_result), not just displayed as text.
+    lines += [f"- {_single_line(t['query'])}" for t in tracks]
+    lines += [
+        '',
+        'End your final message with exactly one block in this exact format (merging every block '
+        "agent's own failed list), followed by a short summary (under 150 words) of what was added "
+        'and what failed:',
+        '',
+        '===STAGE_B_RESULT_JSON===',
+        '{"failed_tracks": ["Artist - Title", ...]}',
+        '===END_STAGE_B_RESULT_JSON===',
+    ]
     return "\n".join(lines)
+
+
+# Matches the delimited block Stage B's prompt tells Claude to end its reply with.
+_STAGE_B_RESULT_BLOCK_RE = re.compile(
+    r"===STAGE_B_RESULT_JSON===\s*(\{.*?\})\s*===END_STAGE_B_RESULT_JSON===", re.DOTALL
+)
+
+
+# Pull the failed_tracks list out of Stage B's result text, if present. Tolerant of the block
+# being missing OR malformed/truncated - unlike the other _parse_*_result helpers, this block is
+# a nicety on top of an already-completed fetch, not the payload itself, so a bad block should
+# just mean "no structured failure list," never throw away an otherwise-successful run's result.
+def _parse_stage_b_result(text):
+    m = _STAGE_B_RESULT_BLOCK_RE.search(text or "")
+    if not m:
+        return []
+    try:
+        data = json.loads(m.group(1))
+        failed = data.get("failed_tracks", [])
+    except (ValueError, TypeError, AttributeError):
+        return []
+    if not isinstance(failed, list):
+        return []
+    # Only keep string-ish entries - a model-produced list can't be trusted to hold plain strings.
+    return [str(q) for q in failed if isinstance(q, (str, int, float))]
 
 
 # Print one short, human-readable line for a stream-json event, so a job's log fills in live as
@@ -334,6 +386,20 @@ def _log_claude_event(event):
         detail = event.get("status_detail")
         if detail:
             print(f"  -> {detail}")
+
+
+# Raised by _run_claude specifically when the final result text matches Claude Code's own
+# "hit your usage limit" message, so callers (and the job runner) can tell that apart from any
+# other failure and offer a retry instead of just showing a dead-end error.
+class ClaudeUsageLimitError(RuntimeError):
+    def __init__(self, message, reset_at):
+        super().__init__(message)
+        self.reset_at = reset_at  # Parsed reset timestamp string, or None if it didn't parse.
+
+
+# Matches the specific message Claude Code emits in the final result event when a usage limit is
+# hit: "Claude AI usage limit reached|<reset_timestamp>".
+_USAGE_LIMIT_RE = re.compile(r"Claude AI usage limit reached\|(\d+)")
 
 
 # Run one headless `claude -p` call from this project's directory and return its result text.
@@ -414,7 +480,19 @@ def _run_claude(prompt, timeout):
     # Fail loudly if the run never produced a result at all, or explicitly reported an error.
     if final_result is None:
         raise RuntimeError(f"claude CLI exited {proc.returncode} with no result - see the log above")
+    # Check for a usage-limit hit specifically, so callers can offer a retry instead of just
+    # showing a dead-end error. Gated on is_error - the same literal message could otherwise show
+    # up quoted inside a SUCCESSFUL run's own summary text (e.g. Phase 3 relaying a subagent's
+    # failure report), which would wrongly discard a completed fetch as if the whole run failed.
     if final_result.get("is_error"):
+        usage_match = _USAGE_LIMIT_RE.search(str(final_result.get("result") or ""))
+        if usage_match:
+            reset_at = None
+            try:
+                reset_at = time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(int(usage_match.group(1))))
+            except (ValueError, OSError, OverflowError):
+                pass  # unparseable/out-of-range timestamp - reset_at stays None, caller falls back to "later"
+            raise ClaudeUsageLimitError("Claude AI usage limit reached", reset_at)
         raise RuntimeError(f"claude CLI reported an error: {str(final_result.get('result'))[:800]}")
     return final_result.get("result", "")
 
@@ -584,7 +662,8 @@ def _run_stage_b(batch_id, tracks):
     print(f"Calling claude headlessly to fetch {len(tracks)} track(s) (this can take a while)...")
     text = _run_claude(_build_stage_b_prompt(batch_id, tracks), timeout=1800)
     print(text)
-    return {"batch_id": batch_id, "summary": text}
+    failed_tracks = _parse_stage_b_result(text)
+    return {"batch_id": batch_id, "summary": text, "failed_tracks": failed_tracks}
 
 
 # Job body for a gap scan - runs the read-only scan, then drops any manually-excluded artist/album
@@ -673,27 +752,35 @@ def _judge_ambiguous_artist_credits(artist_name, ambiguous):
 # threshold find_incomplete_albums.find_album_match uses) to work out what's missing.
 # Every result row carries the artist name too (not just the album), since /artist/fetch
 # needs it to build "Artist - Title" queries per selected album.
-def _run_artist_scan(artist_name):
-    catalog = artist_catalog.get_discography(artist_name)
+# `artist_id` is set once the user has already been disambiguated to one exact iTunes artist
+# (see resolve_artist()/artist_scan route below) - an ID-scoped lookup structurally cannot
+# return a different, same-named artist's albums, so the AI ambiguous-credit judgment step
+# below only applies to the legacy no-ID name-search fallback path.
+def _run_artist_scan(artist_name, artist_id=None):
+    if artist_id is not None:
+        catalog = artist_catalog.get_discography_by_id(artist_id)
+    else:
+        catalog = artist_catalog.get_discography(artist_name)
     if not catalog:
         print(f"No confident iTunes match found for {artist_name!r}.")
         return []
 
-    # Some catalog entries are only a fuzzy (not exact-token) match on artist credit - could be a
-    # real collab/alternate spelling, or a coincidentally similar but genuinely different artist
-    # (see _build_artist_match_prompt above for why this needs an AI second opinion instead of a
-    # tighter threshold). Ambiguous entries default to excluded if claude isn't available - see
-    # _judge_ambiguous_artist_credits's fail-closed note.
-    ambiguous = [c for c in catalog if not artist_catalog.is_exact_credit(artist_name, c["credited_as"])]
-    if ambiguous:
-        if _claude_available():
-            verdicts = _judge_ambiguous_artist_credits(artist_name, ambiguous)
-        else:
-            print(f"claude CLI not found - excluding {len(ambiguous)} ambiguous artist credit(s) "
-                  f"without an AI second opinion (rerun once it's installed to have them reviewed).")
-            verdicts = {c["collection_id"]: False for c in ambiguous}
-        rejected_ids = {cid for cid, ok in verdicts.items() if not ok}
-        catalog = [c for c in catalog if c["collection_id"] not in rejected_ids]
+    if artist_id is None:
+        # Some catalog entries are only a fuzzy (not exact-token) match on artist credit - could be
+        # a real collab/alternate spelling, or a coincidentally similar but genuinely different
+        # artist (see _build_artist_match_prompt above for why this needs an AI second opinion
+        # instead of a tighter threshold). Ambiguous entries default to excluded if claude isn't
+        # available - see _judge_ambiguous_artist_credits's fail-closed note.
+        ambiguous = [c for c in catalog if not artist_catalog.is_exact_credit(artist_name, c["credited_as"])]
+        if ambiguous:
+            if _claude_available():
+                verdicts = _judge_ambiguous_artist_credits(artist_name, ambiguous)
+            else:
+                print(f"claude CLI not found - excluding {len(ambiguous)} ambiguous artist credit(s) "
+                      f"without an AI second opinion (rerun once it's installed to have them reviewed).")
+                verdicts = {c["collection_id"]: False for c in ambiguous}
+            rejected_ids = {cid for cid, ok in verdicts.items() if not ok}
+            catalog = [c for c in catalog if c["collection_id"] not in rejected_ids]
 
     # Find the artist's own library folder, case-insensitively - the on-disk folder name
     # doesn't always match the catalog's canonical spelling/casing (e.g. "MGK" vs "mgk").
@@ -1196,6 +1283,94 @@ def library_fix_integrity():
     return redirect(url_for("job_page", job_id=job_id))
 
 
+# Checklist page for re-fetching already-flagged low-quality tracks via yt-dlp - only useful once
+# yt-dlp cookies are configured (see settings_page's own cookies_ok), since without them yt-dlp
+# falls back to the same lower-bitrate android client that (likely) produced the low-quality file
+# in the first place, so a re-fetch would just waste time. Read-only: nothing changes until the
+# checklist below is submitted to library_upgrade_quality_run.
+@app.route("/library/upgrade-quality")
+def upgrade_quality_page():
+    cookies_ok = config.ytdlp_cookies_ok()  # verifies a static file actually exists, not just that a path was set
+    tracks = upgrade_quality.list_low_quality_tracks()
+    # Group into one block per album so the page can offer album-level select/unmark, instead of
+    # making the user tick every track of an album one at a time. Keyed on (artist, album) rather
+    # than relying on list order, so a non-contiguous listing still collapses into one block per
+    # album. The form still submits plain per-track "path" values, so upgrade_quality_run needs
+    # no knowledge of this grouping at all.
+    groups = {}
+    for t in tracks:
+        groups.setdefault((t["artist"], t["album"]), []).append(t)
+    albums = [{"artist": a, "album": alb, "tracks": ts} for (a, alb), ts in groups.items()]
+    return render_template("upgrade_quality.html", active="library", cookies_ok=cookies_ok,
+                            tracks=tracks, albums=albums)
+
+
+# Kick off the actual re-fetch as a background job, same start_job pattern as every other
+# long-running library walk. Re-resolves the checked paths against a fresh
+# list_low_quality_tracks() call rather than trusting whatever the GET page rendered - a track
+# could have stopped being low-quality (or been removed) since then.
+@app.route("/library/upgrade-quality/run", methods=["POST"])
+def upgrade_quality_run():
+    cookies_ok = config.ytdlp_cookies_ok()  # verifies a static file actually exists, not just that a path was set
+    if not cookies_ok:
+        flash("yt-dlp cookies aren't configured - nothing to upgrade with.")
+        return redirect(url_for("library_page"))
+
+    current = {t["path"]: t for t in upgrade_quality.list_low_quality_tracks()}
+    # dict.fromkeys instead of a plain list comp - de-dupes a repeated path in the submitted form
+    # (only reachable via a hand-crafted POST, the real checklist can't produce one) so upgrade_tracks
+    # never processes the same track twice off one stale dict snapshot.
+    selected = [current[p] for p in dict.fromkeys(request.form.getlist("path")) if p in current]
+    if not selected:
+        flash("Nothing selected (or nothing on that list is still low-quality).")
+        return redirect(url_for("library_page"))
+
+    batch_id = music_log.new_batch_id()
+    job_id = start_job(
+        "library_upgrade_quality", f"Attempting to upgrade {len(selected)} track(s) to higher quality",
+        lambda: upgrade_quality.upgrade_tracks(selected, batch_id), return_url=url_for("library_page"),
+    )
+    return redirect(url_for("job_page", job_id=job_id))
+
+
+# Force-download the candidates the user hand-confirmed on a finished upgrade job's "review these"
+# list. The matcher rejecting a candidate is usually right (a "Slowed & Reverbed" variant, a
+# same-titled song by someone else), so nothing here loosens the matching - this is purely the
+# escape hatch for the cases where the user has listened to the YouTube link and knows better.
+@app.route("/library/upgrade-quality/confirm/<job_id>", methods=["POST"])
+def upgrade_quality_confirm(job_id):
+    # Same validate-against-the-originating-job shape recommend_retry/library_fix_integrity use:
+    # the picks are only meaningful in the context of that job's own failure list.
+    job = JOBS.get(job_id)
+    if not job or job["kind"] != "library_upgrade_quality" or job["status"] != "done":
+        abort(404)
+    failures = (job.get("result") or {}).get("failures") or []
+    if not failures:
+        abort(404)
+
+    # Resolve one radio pick per failed track. Radios are named by the failure's index in THIS
+    # job's list and the chosen id is checked against that same failure's own candidates, so a
+    # hand-crafted POST can't smuggle in an arbitrary path to overwrite or an unrelated video id.
+    tracks, video_ids = [], {}
+    for i, failure in enumerate(failures):
+        video_id = request.form.get(f"pick_{i}", "").strip()
+        if not video_id or video_id not in {c["video_id"] for c in failure["candidates"]}:
+            continue  # nothing picked for this track (or a bogus id) - just skip it
+        tracks.append(failure)
+        video_ids[failure["path"]] = video_id
+    if not tracks:
+        flash("Nothing confirmed.")
+        return redirect(url_for("library_page"))
+
+    batch_id = music_log.new_batch_id()
+    new_job_id = start_job(
+        "library_upgrade_quality", f"Upgrading {len(tracks)} confirmed track(s)",
+        lambda: upgrade_quality.upgrade_tracks(tracks, batch_id, video_ids=video_ids),
+        return_url=url_for("library_page"),
+    )
+    return redirect(url_for("job_page", job_id=new_job_id))
+
+
 # A user-entered Year must be exactly 4 digits - anything else (e.g. "notayear", "1999 (remaster)")
 # gets rejected with a form error instead of overwrite_tags silently writing nothing or truncating it.
 _YEAR_RE = re.compile(r"^\d{4}$")
@@ -1601,15 +1776,33 @@ def artist_page():
     return render_template("artist.html", active="artist")
 
 
-# Kick off a background artist-discography scan and redirect to its status page.
+# Kick off a background artist-discography scan and redirect to its status page. If the artist
+# name is shared by multiple real iTunes artists, disambiguates BEFORE any discography is
+# fetched: resolve_artist() is a single cheap synchronous API call, so it runs inline here
+# rather than needing its own background job just to ask the user which one they meant.
 @app.route("/artist/scan", methods=["POST"])
 def artist_scan():
     artist = request.form.get("artist", "").strip()
     if not artist:
         flash("Enter an artist name.")
         return redirect(url_for("artist_page"))
+
+    # An artist_id already on the form means the user just confirmed a pick from
+    # artist_pick.html - go straight to the scan job with that id. Must be a bare
+    # int: iTunes' lookup endpoint accepts comma-separated ids, so anything else
+    # (e.g. a forged "123,456") could silently merge two artists' discographies.
+    artist_id = request.form.get("artist_id", "").strip()
+    if artist_id and not artist_id.isdigit():
+        flash("Invalid artist selection.")
+        return redirect(url_for("artist_page"))
+    if not artist_id:
+        mode, data = artist_catalog.resolve_artist(artist)
+        if mode == "pick":
+            return render_template("artist_pick.html", active="artist", artist=artist, candidates=data)
+        artist_id = data if mode == "auto" else None
+
     job_id = start_job(
-        "artist_scan", f"Scanning {artist}'s discography", lambda: _run_artist_scan(artist),
+        "artist_scan", f"Scanning {artist}'s discography", lambda: _run_artist_scan(artist, artist_id=artist_id),
         return_url=url_for("artist_page"),
     )
     return redirect(url_for("job_page", job_id=job_id))
@@ -1785,12 +1978,63 @@ def recommend_approve(job_id):
     if not job or job["kind"] != "recommend_stage_a" or job["status"] != "done" or not job["result"]:
         abort(404)
     batch_id = job["result"]["batch_id"]
-    tracks = job["result"]["tracks"]
+    # Resolve the checked checkbox indices back to their proposed tracks, same pattern as
+    # playlist_approve - lets the user uncheck specific recommendations before fetching instead
+    # of it being all-or-nothing.
+    all_tracks = job["result"]["tracks"]
+    selected = {int(i) for i in request.form.getlist("idx")}
+    tracks = [t for i, t in enumerate(all_tracks) if i in selected]
+    if not tracks:
+        flash("Nothing selected.")
+        return redirect(url_for("job_page", job_id=job_id))
 
     new_job_id = start_job(
         "recommend_stage_b", f"Fetching {len(tracks)} approved track(s)",
         lambda: _run_stage_b(batch_id, tracks), return_url=url_for("home"),
     )
+    # Stash the same batch id/track list a retry would need - a Stage B job must stay retryable
+    # on its own even after its Stage A job is gone (re-running Stage A would produce a different,
+    # newly-generated recommendation list, not a retry of this one).
+    JOBS[new_job_id]["retry_batch_id"] = batch_id
+    JOBS[new_job_id]["retry_tracks"] = tracks
+    return redirect(url_for("job_page", job_id=new_job_id))
+
+
+# Retry a failed (or partially-failed) Stage B fetch, without going through a whole new Stage A
+# recommendation run. `mode=failed_only` retries just what Stage B itself reported as failed
+# (falls back to the full approved list if that's empty/absent); anything else retries everything.
+@app.route("/recommend/retry/<job_id>", methods=["POST"])
+def recommend_retry(job_id):
+    job = JOBS.get(job_id)
+    if not job or job["kind"] != "recommend_stage_b" or not job.get("retry_tracks"):
+        abort(404)
+    # Retryable if the run errored outright, or finished "done" but self-reported some failed
+    # tracks (see job.html's failed_tracks-on-done case).
+    has_failed_tracks = bool((job.get("result") or {}).get("failed_tracks"))
+    if job["status"] != "error" and not (job["status"] == "done" and has_failed_tracks):
+        abort(404)
+
+    batch_id = job["retry_batch_id"]
+    tracks = job["retry_tracks"]
+    if request.form.get("mode") == "failed_only":
+        failed = (job.get("result") or {}).get("failed_tracks") or []
+        if failed:
+            # Match case/whitespace-insensitively - failed_tracks is free-form text an AI
+            # subagent produced, not guaranteed to be byte-identical to the original query
+            # (different dash character, added whitespace, etc.).
+            failed_queries = {fetch_recommendations._normalize(q) for q in failed}
+            matched = [t for t in tracks if fetch_recommendations._normalize(t.get("query", "")) in failed_queries]
+            # A non-empty failed list that matched nothing is a formatting mismatch, not "nothing
+            # to retry" - silently launching a 0-track fetch would look like a success to the
+            # user while actually retrying nothing. Fall back to the full list instead.
+            tracks = matched or tracks
+
+    new_job_id = start_job(
+        "recommend_stage_b", f"Fetching {len(tracks)} approved track(s)",
+        lambda: _run_stage_b(batch_id, tracks), return_url=url_for("home"),
+    )
+    JOBS[new_job_id]["retry_batch_id"] = batch_id
+    JOBS[new_job_id]["retry_tracks"] = tracks
     return redirect(url_for("job_page", job_id=new_job_id))
 
 
@@ -2147,7 +2391,7 @@ def settings_page():
     claude_ok = _claude_available()
     ytdlp_ok = _ytdlp_available()
     navidrome_ok = _navidrome_configured()
-    cookies_ok = bool(config.YTDLP_COOKIES_FROM_BROWSER or config.YTDLP_COOKIES_FILE)
+    cookies_ok = config.ytdlp_cookies_ok()  # verifies a static file actually exists, not just that a path was set
     # Only "configured" if MUSIC_ROOT was actually set by the user, not just defaulted to ~/Music.
     music_root_ok = bool(os.environ.get("MUSIC_ROOT") or config._registry_env("MUSIC_ROOT"))
     # First-run setup checklist - the three required rows block a real feature outright if unset,
@@ -2165,6 +2409,10 @@ def settings_page():
         cost_budget=config.MUSIC_COST_BUDGET,
         navidrome_configured=navidrome_ok, claude_available=claude_ok, ytdlp_available=ytdlp_ok,
         ytdlp_cookies_from_browser=config.YTDLP_COOKIES_FROM_BROWSER, ytdlp_cookies_file=config.YTDLP_COOKIES_FILE,
+        # Whether the FILE path (not a browser session - that can't be verified ahead of an actual
+        # yt-dlp call) actually exists right now, so the cookies card can show a clear verdict
+        # instead of just echoing back whatever path happens to be set.
+        ytdlp_cookies_file_exists=bool(config.YTDLP_COOKIES_FILE) and os.path.isfile(config.YTDLP_COOKIES_FILE),
         checklist=checklist, all_required_ok=all_required_ok,
     )
 
@@ -2232,6 +2480,14 @@ def settings_change_cost_budget():
 def settings_change_ytdlp_cookies():
     browser = request.form.get("cookies_from_browser", "").strip()
     cookies_file = request.form.get("cookies_file", "").strip()
+    # A browser session always wins over a static file (see the hint text on this form, and
+    # _cookie_args' own precedence) - if one's being set, drop the file field outright instead of
+    # silently re-saving whatever stale value the form happened to still be showing. Without this,
+    # switching to a browser here still left the OLD YTDLP_COOKIES_FILE in place (the input just
+    # redisplays the currently-saved value until the user notices and clears it by hand), so every
+    # cookie-using fetch kept hitting that dead file even after the user thought they'd moved off it.
+    if browser:
+        cookies_file = ""
     if cookies_file.startswith("\\\\") or cookies_file.startswith("//"):
         flash("Cookies file can't be a network path (\\\\...) - use a local file path. Nothing was saved.")
         return redirect(url_for("settings_page"))
@@ -2241,7 +2497,14 @@ def settings_change_ytdlp_cookies():
     except subprocess.CalledProcessError:
         flash("Couldn't save - one of those values is too long for setx. Nothing was saved.")
         return redirect(url_for("settings_page"))
-    flash("yt-dlp cookie settings saved. Restart the web app to pick them up.")
+    # Saved either way (it only takes effect after a restart, so the file could still show up by
+    # then), but warn now rather than letting the user discover a typo'd/moved path only after an
+    # entire fetch batch has already failed on it, one track at a time.
+    if cookies_file and not os.path.isfile(cookies_file):
+        flash(f"yt-dlp cookie settings saved, but {cookies_file!r} doesn't exist yet - "
+              "fetches using it will fail until that file is there.")
+    else:
+        flash("yt-dlp cookie settings saved. Restart the web app to pick them up.")
     return redirect(url_for("settings_page"))
 
 
@@ -2263,10 +2526,18 @@ def settings_navidrome_dialog():
         flash("A Navidrome setup window is already open - finish or close that one first.")
         return redirect(url_for("settings_page"))
     try:
-        script = os.path.join(MUSIC_DIR, "set_navidrome_credentials.py")
+        # sys.executable is python.exe under `python webapp.py`, but becomes MusicRedesign.exe
+        # itself once frozen (no python.exe to hand a .py script to) - re-invoke that same exe
+        # with a hidden flag to run the dialog in-process instead, rather than shelling out to a
+        # sibling script that isn't part of the frozen bundle anyway.
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable, "--navidrome-dialog"]
+        else:
+            script = os.path.join(MUSIC_DIR, "set_navidrome_credentials.py")
+            cmd = [sys.executable, script, "--dialog"]
         try:
             result = subprocess.run(
-                [sys.executable, script, "--dialog"], cwd=MUSIC_DIR,
+                cmd, cwd=MUSIC_DIR,
                 capture_output=True, text=True, timeout=300,
             )
         except subprocess.TimeoutExpired:
@@ -2374,10 +2645,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--port", type=int, default=5000)
+    # Hidden - not for end users. Lets a frozen exe re-invoke itself to run just the Navidrome
+    # credential dialog in-process, since a frozen exe has no python.exe to hand the standalone
+    # set_navidrome_credentials.py script to (see settings_navidrome_dialog above).
+    parser.add_argument("--navidrome-dialog", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.selftest:
+    if args.navidrome_dialog:
+        # main_dialog() already sys.exit(0)/(1)s and prints the one line the route expects.
+        set_navidrome_credentials.main_dialog()
+    elif args.selftest:
         _selftest()
     else:
+        # Open the app in the default browser shortly after the server starts - a double-clicked
+        # exe has no console someone's watching for a "running on http://..." line to copy/paste.
+        url = f"http://127.0.0.1:{args.port}"
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
         # 127.0.0.1 only - this shells out to yt-dlp/claude and manages a local file library,
         # never expose it to the LAN.
         app.run(host="127.0.0.1", port=args.port, debug=False, threaded=True)

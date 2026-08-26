@@ -1,6 +1,7 @@
 {#
   Job status page - shared by every background job kind (fetch, gaps_scan, gaps_fill,
-  recommend_stage_a, recommend_stage_b, playlist_stage_a, playlist_stage_b). The branches
+  recommend_stage_a, recommend_stage_b, playlist_stage_a, playlist_stage_b,
+  library_upgrade_quality). The branches
   below render each kind's own "what to do once it's done" follow-up; everything else just
   shows the log + a Back link.
 #}
@@ -37,15 +38,23 @@
   {% if job.result and job.result.tracks %}
   <h2>Proposed tracks</h2>
   <form method="post" action="{{ url_for('recommend_approve', job_id=job.id) }}">
+    <div class="checkline">
+      <input type="checkbox" id="all-tracks" checked>
+      <label for="all-tracks" style="margin:0">Select/unmark all</label>
+    </div>
     <table>
-      <thead><tr><th>Track</th><th>Why</th></tr></thead>
+      <thead><tr><th></th><th>Track</th><th>Why</th></tr></thead>
       <tbody>
       {% for t in job.result.tracks %}
-        <tr><td>{{ t.query }}</td><td>{{ t.reason }}</td></tr>
+        <tr>
+          <td><input type="checkbox" name="idx" value="{{ loop.index0 }}" id="rt{{ loop.index0 }}" class="idx-tracks" checked></td>
+          <td><label for="rt{{ loop.index0 }}" style="margin:0">{{ t.query }}</label></td>
+          <td>{{ t.reason }}</td>
+        </tr>
       {% endfor %}
       </tbody>
     </table>
-    <button type="submit">Approve &amp; fetch these {{ job.result.tracks|length }} track(s)</button>
+    <button type="submit">Approve &amp; fetch selected track(s)</button>
     <a class="btn secondary" href="{{ url_for('recommend_page') }}">Discard</a>
   </form>
   {% else %}
@@ -172,6 +181,71 @@
   <p class="empty">No damaged files found.</p>
   <a class="btn secondary" href="{{ url_for('library_page') }}">Back</a>
   {% endif %}
+{% elif job.status == 'done' and job.kind == 'library_upgrade_quality' %}
+  {# Only the tracks that FAILED to match get a follow-up here - the upgraded/no-improvement ones
+     are already fully reported in the log above. The matcher is deliberately strict, so this list
+     is the user's chance to see what it actually rejected, listen to it on YouTube, and force one
+     through by hand. Guarded so a job with no result (or no failures) renders nothing extra and
+     falls through to the plain Back link below. #}
+  {% if job.result and job.result.failures %}
+  <h2>Failed to upgrade - review these</h2>
+  <p class="hint">Nothing matched confidently enough to swap in automatically. Open a candidate to
+    check it's really the right song, then pick one to force the upgrade.</p>
+  <form method="post" action="{{ url_for('upgrade_quality_confirm', job_id=job.id) }}">
+    {% for f in job.result.failures %}
+    {# Stash the outer index - Jinja has no loop.parent, and the inner candidate loop needs it to
+       name this track's radio group. #}
+    {% set fi = loop.index0 %}
+    <h3>{{ f.artist }} / {{ f.album }} - {{ f.title }}</h3>
+    <p class="hint">{{ f.error }}</p>
+    {% if f.candidates %}
+    <table>
+      <thead><tr><th></th><th>Found</th><th>Uploader</th><th>Length</th><th>Artist</th><th>Title</th><th>Score</th></tr></thead>
+      <tbody>
+      {% for c in f.candidates %}
+        {# Radio name is the FAILURE's index, not its path - upgrade_quality_confirm resolves it
+           back against its own job.result.failures list rather than trusting a submitted path. #}
+        <tr>
+          <td><input type="radio" name="pick_{{ fi }}" value="{{ c.video_id }}" id="pick{{ fi }}_{{ loop.index0 }}"></td>
+          <td><label for="pick{{ fi }}_{{ loop.index0 }}" style="margin:0">{{ c.title }}</label>
+            <a href="https://www.youtube.com/watch?v={{ c.video_id }}" target="_blank" rel="noopener">listen</a></td>
+          <td>{{ c.uploader }}</td>
+          <td>{{ c.duration }}s{% if c.too_long %} <span class="hint">(too long)</span>{% endif %}</td>
+          <td>{{ c.artist_score }}</td>
+          <td>{{ c.title_score }}</td>
+          <td>{{ c.score }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="empty">Nothing came back from YouTube for this one.</p>
+    {% endif %}
+    {% endfor %}
+    <button type="submit">Upgrade confirmed pick(s)</button>
+    <a class="btn secondary" href="{{ job.return_url or url_for('library_page') }}">Back</a>
+  </form>
+  {% else %}
+  <a class="btn secondary" href="{{ job.return_url or url_for('home') }}">Back</a>
+  {% endif %}
+{% elif job.kind == 'recommend_stage_b' and (job.status == 'error' or (job.status == 'done' and job.result and job.result.failed_tracks)) %}
+  {% if job.error_kind == 'usage_limit' %}
+  <p class="empty">Claude's usage limit was reached partway through fetching - your approved track list wasn't lost, retry once the limit resets.</p>
+  {% elif job.status == 'error' %}
+  <p class="empty">Fetching failed partway through - your approved track list wasn't lost, you can retry below.</p>
+  {% elif job.result and job.result.failed_tracks %}
+  <p class="empty">{{ job.result.failed_tracks|length }} track(s) failed to fetch: {{ job.result.failed_tracks|join(', ') }}</p>
+  {% endif %}
+  <form method="post" action="{{ url_for('recommend_retry', job_id=job.id) }}" style="display:inline">
+    <button type="submit">Retry all {{ job.retry_tracks|length }} track(s)</button>
+  </form>
+  {% if job.result and job.result.failed_tracks %}
+  <form method="post" action="{{ url_for('recommend_retry', job_id=job.id) }}" style="display:inline">
+    <input type="hidden" name="mode" value="failed_only">
+    <button type="submit">Retry {{ job.result.failed_tracks|length }} failed track(s) only</button>
+  </form>
+  {% endif %}
+  <a class="btn secondary" href="{{ job.return_url or url_for('home') }}">Back</a>
 {% elif job.status in ('done', 'error') %}
   <a class="btn secondary" href="{{ job.return_url or url_for('home') }}">Back</a>
 {% endif %}
@@ -201,6 +275,15 @@
         location.reload();
       }
     }, 1500);
+  }
+
+  // "Select/unmark all" convenience checkbox for the recommend-stage-a track list - only present
+  // when this job's result rendered it, so guard with a null check same as the ones below.
+  const allTracks = document.getElementById('all-tracks');
+  if (allTracks) {
+    allTracks.addEventListener('change', () => {
+      document.querySelectorAll('.idx-tracks').forEach(cb => cb.checked = allTracks.checked);
+    });
   }
 
   // "Select/unmark all" convenience checkboxes for the artist-scan Albums/Singles sections -

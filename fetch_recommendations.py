@@ -47,20 +47,27 @@ YTDLP_TIMEOUT = 180                    # Seconds to wait on any single yt-dlp ca
 MAX_DURATION_SECONDS = 15 * 60         # A "song" this long is almost always a full album/mix upload, not the track itself.
 MAX_WORKERS = 4                        # Concurrent yt-dlp downloads - network-bound, not CPU-bound.
 
+# Resolved once via config._safe_which, not a bare "yt-dlp" string in each subprocess call - avoids
+# a same-named yt-dlp.exe planted in this app's own folder (or the launch cwd) silently running
+# instead of the real one once this ships as a shared dist\MusicRedesign\ folder. Falls back to the
+# bare name only if PATH-scan genuinely finds nothing, preserving today's FileNotFoundError handling.
+_YTDLP_EXE = config.resolve_ytdlp()
+
 _QUOTE_CHARS = str.maketrans("", "", "'’‘\"“”�")  # straight/curly quotes, mojibake marker - dropped entirely
 
 
 # yt-dlp cookie flags shared by both the search and download calls, so the
-# two use the same browser session/identity. Empty list if no cookies are
-# configured (config.py's YTDLP_COOKIES_FROM_BROWSER/YTDLP_COOKIES_FILE both None).
-# `cookies_file`, if given, is used in place of config.YTDLP_COOKIES_FILE - see
-# fetch_one, which passes a per-track temp copy so concurrent yt-dlp workers
-# don't all rewrite the same real cookies.txt at once.
+# two use the same browser session/identity. Empty list if no usable cookies are configured -
+# `cookies_file` is fetch_one's already-verified-to-exist per-track temp copy (so concurrent
+# yt-dlp workers don't all rewrite the same real cookies.txt at once); no fallback to the raw
+# config.YTDLP_COOKIES_FILE path here, since fetch_one is the only caller and it already decided
+# whether that path was actually usable - a bare `--cookies <bad path>` would just make yt-dlp
+# itself error out instead of falling back to the no-cookies default format.
 def _cookie_args(cookies_file=None):
     if config.YTDLP_COOKIES_FROM_BROWSER:
         return ["--cookies-from-browser", config.YTDLP_COOKIES_FROM_BROWSER]
-    if config.YTDLP_COOKIES_FILE:
-        return ["--cookies", cookies_file or config.YTDLP_COOKIES_FILE]
+    if cookies_file:
+        return ["--cookies", cookies_file]
     return []
 
 
@@ -168,10 +175,16 @@ def _duration_ok(duration_str):
 # track's name, since nothing about the title/artist match would ever have caught
 # that. Returns a video id, or None if nothing looks like a real match on both
 # counts within the length cap.
-def find_best_video(query, artist, title, cookies_file=None):
+#
+# `candidates_out`, if a list is passed in, gets filled with every scored candidate (best score
+# first) so a caller can SHOW the user what was actually found and rejected - the bare "no search
+# result looked like it was actually X by Y" error gives them nothing to act on. Deliberately an
+# out-parameter rather than a third return value: fetch_one and upgrade_quality both unpack the
+# existing (value, err) pair positionally, and this must not break them.
+def find_best_video(query, artist, title, cookies_file=None, candidates_out=None):
     # Search YouTube for candidates, metadata only - id/title/uploader/duration, no download yet.
     cmd = [
-        "yt-dlp", f"ytsearch5:{query} audio",
+        _YTDLP_EXE, f"ytsearch5:{query} audio",
         "--flat-playlist", "--print", "%(id)s\t%(title)s\t%(uploader)s\t%(duration)s",
         "--no-warnings", "--quiet",
         *_cookie_args(cookies_file),  # same browser session as the download call, if configured - doesn't affect quality here, just identity consistency
@@ -180,6 +193,15 @@ def find_best_video(query, artist, title, cookies_file=None):
         result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=YTDLP_TIMEOUT)
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return None, "yt-dlp search failed"
+
+    # A nonzero exit here means the search itself never ran (e.g. --cookies-from-browser can't
+    # copy a running browser's locked cookie DB) - stdout is empty either way, so without this
+    # check it silently reads as "zero candidates" and gets reported as "no search result looked
+    # like it was actually X by Y", which is actively misleading (it wasn't a matching problem,
+    # the search never happened at all). Surface yt-dlp's own reason instead.
+    if result.returncode != 0:
+        err = (result.stderr or "yt-dlp search failed").strip().splitlines()[-1][:300]
+        return None, f"yt-dlp search failed: {err}"
 
     # Parse every returned line into its four tab-separated fields.
     candidates = []
@@ -191,14 +213,32 @@ def find_best_video(query, artist, title, cookies_file=None):
     # Drop any candidate whose duration is over the length cap before scoring at all.
     within_length = [c for c in candidates if _duration_ok(c[3])]
 
-    # Score every remaining candidate and keep the best one.
+    # Score every candidate and keep the best one. Over-length candidates are scored too, but only
+    # so they can be reported in candidates_out ("it was a 74-minute full-album upload" is useful
+    # review info) - the `not too_long` guard keeps them ineligible to actually win, exactly as
+    # before.
     best_id, best_score = None, 0.0
-    for vid, vtitle, uploader, _duration in within_length:
+    for vid, vtitle, uploader, duration in candidates:
         artist_score = max(_match_score(artist, vtitle), _match_score(artist, uploader))
         title_score = _title_match_score(title, vtitle)
         score = min(artist_score, title_score)  # both must match - artist-only let a wrong song through
-        if score > best_score:
+        too_long = not _duration_ok(duration)
+        if candidates_out is not None:
+            candidates_out.append({
+                "video_id": vid,
+                "title": vtitle,
+                "uploader": uploader,
+                "duration": duration,      # raw yt-dlp %(duration)s - seconds as a string, or "NA"
+                "artist_score": round(artist_score, 2),
+                "title_score": round(title_score, 2),
+                "score": round(score, 2),  # the min() of the two - what the 0.5 threshold is applied to
+                "too_long": too_long,      # rejected on length before scoring ever mattered
+            })
+        if not too_long and score > best_score:
             best_score, best_id = score, vid
+    # Best first, so a review UI leads with the near-misses rather than the noise.
+    if candidates_out is not None:
+        candidates_out.sort(key=lambda c: c["score"], reverse=True)
 
     # Nothing scored well enough - report why, distinguishing a length-only rejection.
     if best_id is None or best_score < 0.5:
@@ -211,44 +251,73 @@ def find_best_video(query, artist, title, cookies_file=None):
 
 # Finds the best-matching video for `query` and extracts its audio as mp3
 # into dest_dir. Returns the resulting file path, or None on any failure.
-def download_audio(query, artist, title, dest_dir, cookies_file=None):
+# `candidates_out` is just passed through to find_best_video (see its docstring).
+def download_audio(query, artist, title, dest_dir, cookies_file=None, candidates_out=None):
     # Find the best-matching video id first, without downloading anything yet.
-    video_id, err = find_best_video(query, artist, title, cookies_file)
+    video_id, err = find_best_video(query, artist, title, cookies_file, candidates_out=candidates_out)
     if not video_id:
         return None, err
+    return download_video_id(video_id, dest_dir, cookies_file=cookies_file)
 
+
+# Downloads one KNOWN video id's audio as mp3 into dest_dir - the search half of download_audio
+# already happened (or is being deliberately bypassed, e.g. upgrade_quality's "user eyeballed the
+# rejected candidates and confirmed this is the right one" path). Same (path, err) return shape.
+def download_video_id(video_id, dest_dir, cookies_file=None):
     # Download and extract the audio as mp3.
     out_template = os.path.join(dest_dir, "track.%(ext)s")
-    cmd = [
-        "yt-dlp",
+    base_cmd = [
+        _YTDLP_EXE,
         f"https://www.youtube.com/watch?v={video_id}",
         "-x", "--audio-format", "mp3", "--audio-quality", "0",
         "--no-playlist", "--quiet", "--no-warnings",
         "-o", out_template,
     ]
-    # YouTube's default web client now needs a PO token for its best formats
-    # (see yt-dlp#12482). If the user's configured a browser session or a
-    # static cookies.txt (config.py's YTDLP_COOKIES_FROM_BROWSER/_FILE), pass
-    # it through and let yt-dlp use the web client - a real cookie stands in
-    # for the PO token and unlocks the higher-bitrate formats. Otherwise fall
-    # back to the android client, which works without one at the cost of a
-    # lower-bitrate fallback format.
+    # Attempts, best-quality-first, falling through to the next on any failure.
+    #
+    # Deliberately does NOT pin a player client for the main attempts. Pinning one used to be
+    # necessary, but yt-dlp's own default client selection now picks the best client it can
+    # actually satisfy, and pinning fights that: forcing player_client=android caps YouTube at
+    # format 18 (the ~96kbps AAC audio inside a 360p VIDEO stream) because android's real
+    # audio-only formats need a GVS PO token that a browser-oriented token provider doesn't mint.
+    # Left to itself, yt-dlp serves format 251 (opus ~133kbps, audio-only) instead - a genuine
+    # quality jump, and no re-encode of an already-degraded video soundtrack.
+    #
+    # Cookies are tried FIRST but are no longer assumed to help: on a current yt-dlp they often
+    # make YouTube reject the request outright ("The page needs to be reloaded", or a bare 403),
+    # so the cookie-less attempt below is the reliable one and must always follow. android stays
+    # only as a last-resort legacy fallback - poor quality, but better than returning nothing.
     cookie_args = _cookie_args(cookies_file)
+    attempts = []
     if cookie_args:
-        cmd += cookie_args + ["--extractor-args", "youtube:player_client=web"]
-    else:
-        cmd += ["--extractor-args", "youtube:player_client=android"]
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=YTDLP_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        return None, "yt-dlp timed out"
-    except FileNotFoundError:
-        return None, "yt-dlp not found on PATH"
+        attempts.append(cookie_args)
+    attempts.append([])
+    attempts.append(["--extractor-args", "youtube:player_client=android"])
+
+    result = None
+    for extra_args in attempts:
+        # Clear out any partial/empty leftovers from a failed earlier attempt, so the "did this
+        # produce an mp3" check below can't be fooled by a previous attempt's debris.
+        for stale in os.listdir(dest_dir):
+            if stale.lower().endswith(".mp3"):
+                try:
+                    os.remove(os.path.join(dest_dir, stale))
+                except OSError:
+                    pass
+        try:
+            result = subprocess.run(base_cmd + extra_args, capture_output=True, text=True,
+                                     encoding="utf-8", errors="replace", timeout=YTDLP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return None, "yt-dlp timed out"
+        except FileNotFoundError:
+            return None, "yt-dlp not found on PATH"
+        if [f for f in os.listdir(dest_dir) if f.lower().endswith(".mp3")]:
+            break  # got audio - don't try any lower-quality fallback
 
     # Check the download actually produced an mp3 file.
     mp3s = [f for f in os.listdir(dest_dir) if f.lower().endswith(".mp3")]
     if not mp3s:
-        err = (result.stderr or "no audio found").strip()[:300]
+        err = (result.stderr or "no audio found").strip()[:300] if result else "no audio found"
         # A malformed/partial cookies file makes yt-dlp's stderr echo the full
         # cookies path, or - worse - a raw cookie name/value line verbatim.
         # That string flows straight into music_log.log_event and gets
@@ -360,8 +429,12 @@ def fetch_one(query, batch_id, forced_album=None):
         # track its own throwaway copy in its own temp dir instead; only that
         # copy ever gets clobbered. (--cookies-from-browser needs none of
         # this - it doesn't rewrite anything.)
+        # Only actually copy it if the configured path exists - a stale/typo'd
+        # YTDLP_COOKIES_FILE should degrade to the same no-cookies fallback format a user who
+        # never configured cookies at all already gets, not crash every track in the batch
+        # (main() already warned about this once, up front, if it applies).
         cookies_file = None
-        if config.YTDLP_COOKIES_FILE:
+        if config.YTDLP_COOKIES_FILE and os.path.isfile(config.YTDLP_COOKIES_FILE):
             cookies_file = os.path.join(tmp, "cookies.txt")
             shutil.copyfile(config.YTDLP_COOKIES_FILE, cookies_file)
         mp3_path, err = download_audio(query, query_artist, query_title, tmp, cookies_file)
@@ -418,6 +491,16 @@ def main(queries, forced_album=None, batch_id=None, organize=True):
     # Mint a batch id if the caller didn't supply a shared one.
     batch_id = batch_id or music_log.new_batch_id()
     print(f"Batch: {batch_id}")
+
+    # A configured-but-missing cookies file used to crash EVERY query below identically (each one
+    # hit the same shutil.copyfile() in fetch_one) with no indication the cookies file itself was
+    # the problem. Warn once, up front, instead - fetch_one already falls back to fetching without
+    # cookies (the same lower-bitrate default format a user who never configured cookies gets) for
+    # every track this run, rather than treating a bad cookies path as a fatal error.
+    if config.YTDLP_COOKIES_FILE and not os.path.isfile(config.YTDLP_COOKIES_FILE):
+        print(f"YTDLP_COOKIES_FILE is set to {config.YTDLP_COOKIES_FILE!r} but that file doesn't "
+              "exist - fetching without cookies for this run (lower-bitrate fallback format). "
+              "Fix the path on the Settings page to get higher-bitrate fetches back.")
 
     # Fetch every query concurrently, since downloads are network-bound.
     fetched = 0
